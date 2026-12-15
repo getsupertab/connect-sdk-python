@@ -12,7 +12,6 @@ import asyncio
 import json
 import re
 import sys
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -55,6 +54,23 @@ async def _verify(inp: dict) -> dict:
     return {"valid": True, "reason": None}
 
 
+# Scheme and authority of an absolute URL, which end at the first "/", "?" or "#".
+_URL_ORIGIN = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*")
+
+
+def _raw_path(url: str) -> str | None:
+    """The path of a scenario URL as a server would receive it, or None if there is none.
+
+    Everything after the authority, cut at the "?" (and the "#", which never reaches a
+    server), with nothing decoded and no dot segments removed, unlike the httpx URL. Plain
+    string slicing, so it cannot raise on a URL that httpx accepts.
+    """
+    origin = _URL_ORIGIN.match(url)
+    if origin is None:
+        return None
+    return re.split(r"[?#]", url[origin.end() :], maxsplit=1)[0]
+
+
 async def _enforce(inp: dict) -> dict:
     inst = SupertabConnect(
         SupertabConnectConfig(
@@ -68,9 +84,7 @@ async def _enforce(inp: dict) -> dict:
     req = inp["request"]
     # The corpus omits the method on plain reads.
     request = httpx.Request(req.get("method", "GET"), req["url"], headers=req.get("headers", {}))
-    # The path as a server would receive it: cut at the "?" (and the "#", which never reaches
-    # one), nothing decoded and no dot segments removed, unlike the httpx URL.
-    context = HandleRequestContext(raw_path=urlsplit(req["url"]).path)
+    context = HandleRequestContext(raw_path=_raw_path(req["url"]))
     res = await inst.handle_request(request, context)
     return {
         "action": str(res["action"]),

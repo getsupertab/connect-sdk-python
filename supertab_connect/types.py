@@ -84,9 +84,10 @@ class HandleRequestContext:
     # decoding, no dot-segment removal (e.g. ASGI scope["raw_path"], or WSGI RAW_URI /
     # REQUEST_URI cut at the "?"). str, or bytes as ASGI supplies it. The robots.txt /
     # license.xml exemption in handle_request() applies only when it is set, is exactly one of
-    # those paths, and equals the URL's path. Keep it last and defaulted, so contexts built
-    # positionally or pickled before it existed keep working.
-    raw_path: str | bytes | None = None
+    # those paths, and equals the URL's path. Keyword-only and defaulted, so positional
+    # construction (also of subclasses that add their own fields) and contexts pickled before
+    # it existed work as before.
+    raw_path: str | bytes | None = field(default=None, kw_only=True)
 
 
 class AllowHandlerResult(TypedDict):

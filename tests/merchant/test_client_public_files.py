@@ -4,8 +4,9 @@ STC-1190. Mirrors connect-sdk-typescript ``tests/public-files.test.ts`` and conn
 ``tests/SupertabConnectPublicFilesTest.php`` so the three SDKs are tested on the same inputs.
 """
 
+import copy
 import pickle
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from urllib.parse import unquote
 
 import httpx
@@ -320,12 +321,12 @@ async def test_without_a_raw_path_the_public_files_are_handled_as_any_other_path
         assert actual[0]["headers"]["X-RSL-Status"] == "token_required"
 
 
-def _starlette_style_request(raw_target: bytes) -> tuple[httpx.Request, dict]:
-    """What an ASGI app gets when it turns Starlette's ``request.url`` into an ``httpx.Request``.
+def _request_from_decoded_path(raw_target: bytes) -> tuple[httpx.Request, dict]:
+    """An ``httpx.Request`` that a caller assembles by hand from the decoded ASGI path.
 
     The server percent-decodes the path into ``scope["path"]`` and keeps the bytes it received
-    in ``scope["raw_path"]``. Starlette builds ``request.url`` from the decoded path plus the
-    query string, so an encoded "?" in the path turns into a real one.
+    in ``scope["raw_path"]``. A caller that builds the URL as ``f"https://{host}{scope['path']}"``
+    plus the query string turns an encoded "?" in the path into a real one.
     """
     raw_path, _, query_string = raw_target.partition(b"?")
     scope = {
@@ -344,10 +345,10 @@ def _starlette_style_request(raw_target: bytes) -> tuple[httpx.Request, dict]:
     return httpx.Request("GET", url, headers={"User-Agent": "SupertabBot/1.0"}), scope
 
 
-async def test_an_encoded_question_mark_read_through_a_decoded_url_is_not_exempt(harness: Harness):
+async def test_an_encoded_question_mark_in_a_url_built_from_the_decoded_path_is_not_exempt(harness: Harness):
     # GET /robots.txt%3F/archive: the app routes /robots.txt?/archive, while httpx reads
     # "?/archive" as the query and sees the path /robots.txt.
-    request, scope = _starlette_style_request(b"/robots.txt%3F/archive")
+    request, scope = _request_from_decoded_path(b"/robots.txt%3F/archive")
     assert request.url.raw_path == b"/robots.txt?/archive"
     assert scope["raw_path"] == b"/robots.txt%3F/archive"
 
@@ -378,12 +379,16 @@ async def test_a_path_injected_through_the_host_header_is_not_exempt_without_a_r
 
 
 async def _handle_with_token(harness: Harness, mode: EnforcementMode, path: str, authorization: str):
-    """Run one request through a fresh SDK instance and return what can be compared across paths."""
+    """Run one request through a fresh SDK instance and return what can be compared across paths.
+
+    The context carries a matching raw path, so on the public files the exemption would apply
+    if it were not for the token: what is compared is the token path winning over it.
+    """
     harness.transport.events.clear()
     harness.verify_calls.clear()
     harness.bot_detector_calls = 0
 
-    result = await harness.sdk(mode).handle_request(_request(path, authorization=authorization))
+    result = await harness.sdk(mode).handle_request(_request(path, authorization=authorization), _target(path))
 
     assert len(harness.transport.events) == 1
     event = harness.transport.events[0]
@@ -448,7 +453,9 @@ async def test_a_valid_token_is_handled_as_on_any_other_path(harness: Harness, p
 
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_a_token_is_still_verified_on_other_methods(harness: Harness, path: str):
-    result = await harness.sdk().handle_request(_request(path, method="POST", authorization="License any-token"))
+    result = await harness.sdk().handle_request(
+        _request(path, method="POST", authorization="License any-token"), _target(path)
+    )
 
     assert len(harness.verify_calls) == 1
     assert result["action"] is HandlerAction.BLOCK
@@ -460,7 +467,7 @@ async def test_a_token_with_a_lowercase_scheme_or_other_whitespace_is_still_veri
     harness: Harness, path: str, authorization: str
 ):
     # This SDK reads the scheme case-insensitively and splits on any whitespace.
-    result = await harness.sdk().handle_request(_request(path, authorization=authorization))
+    result = await harness.sdk().handle_request(_request(path, authorization=authorization), _target(path))
 
     assert len(harness.verify_calls) == 1
     assert result["action"] is HandlerAction.BLOCK
@@ -674,9 +681,13 @@ async def test_a_fragment_in_the_url_is_never_exempt_even_without_a_raw_path(har
 # --- HandleRequestContext built or stored before raw_path existed ---
 
 
-def test_raw_path_is_the_last_field_and_defaults_to_none():
-    assert [f.name for f in fields(HandleRequestContext)][-1] == "raw_path"
+def test_raw_path_is_keyword_only_and_defaults_to_none():
+    raw_path_field = [f for f in fields(HandleRequestContext) if f.name == "raw_path"][0]
+    assert raw_path_field.kw_only is True
     assert HandleRequestContext().raw_path is None
+    assert HandleRequestContext(None, raw_path="/robots.txt").raw_path == "/robots.txt"
+    with pytest.raises(TypeError):
+        HandleRequestContext(None, None, None, None, None, None, None, "/robots.txt")  # ty: ignore[too-many-positional-arguments]
 
     # Positional construction with the seven fields that existed before.
     positional = HandleRequestContext("cloudflare", "203.0.113.7", "req-1", "DE", 64496, "ja3", None)
@@ -689,6 +700,36 @@ def test_raw_path_is_the_last_field_and_defaults_to_none():
         request_asn=64496,
         tls_fingerprint="ja3",
     )
+
+
+@dataclass(frozen=True)
+class _ContextWithOwnField(HandleRequestContext):
+    """A caller's subclass that adds its own defaulted field, as was possible before raw_path."""
+
+    tenant: str | None = None
+
+
+def test_a_subclass_with_its_own_field_still_takes_it_positionally():
+    context = _ContextWithOwnField("cloudflare", "203.0.113.7", "req-1", "DE", 64496, "ja3", None, "tenant-a")
+
+    assert context.tenant == "tenant-a"
+    assert context.raw_path is None
+    assert _ContextWithOwnField(tenant="tenant-a", raw_path="/robots.txt").raw_path == "/robots.txt"
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        HandleRequestContext(source_cdn="cloudflare", raw_path="/robots.txt"),
+        HandleRequestContext(raw_path=b"/license.xml"),
+        _ContextWithOwnField("cloudflare", tenant="tenant-a", raw_path="/robots.txt"),
+    ],
+)
+def test_a_context_with_a_raw_path_survives_pickling_and_copying(context: HandleRequestContext):
+    assert pickle.loads(pickle.dumps(context)) == context
+    assert copy.copy(context) == context
+    assert copy.deepcopy(context) == context
+    assert replace(context, client_ip="203.0.113.7").raw_path == context.raw_path
 
 
 @pytest.mark.parametrize("path", ["/robots.txt", "/article"])

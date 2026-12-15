@@ -39,9 +39,10 @@ async def main() -> None:
         },
     )
 
-    # The path of the request target as your server received it: no query string, nothing
-    # decoded (ASGI: scope["raw_path"]; WSGI: RAW_URI or REQUEST_URI cut at the "?", where the
-    # server sets one). Without it, /robots.txt and /license.xml are enforced like any other path.
+    # The original site-root path of the request as received: no query string, nothing decoded.
+    # Pass it only when it is that path and your app serves the matching file for it after its
+    # own routing; see the README for what ASGI and WSGI servers provide and where it differs.
+    # Without it, /robots.txt and /license.xml are enforced like any other path.
     context = HandleRequestContext(raw_path="/premium/article")
 
     async with client:

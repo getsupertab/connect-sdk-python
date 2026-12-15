@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`supertab_base_url`** on `obtain_license_token()` — overrides the API host for a single
   call. Defaults to `SupertabConnect.get_base_url()`.
-- **`HandleRequestContext.raw_path`** (optional, last field, defaults to `None`): the path
+- **`HandleRequestContext.raw_path`** (optional, keyword-only, defaults to `None`): the path
   of the request target as the server received it, without the query string and without any
   decoding or normalising, as `str` or `bytes` (ASGI `scope["raw_path"]` can be passed as
   is). The `robots.txt` / `license.xml` exemption below applies only when it is set. The SDK
@@ -26,13 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   site no longer has to skip `handle_request()` for those two files. Without `raw_path` they
   are enforced as before: the URL alone is assembled by the caller (often from the client's
   `Host` header or an already decoded path) and `httpx` removes dot segments from it, so it
-  can read as `/robots.txt` while another path is served. The result is a bare allow with no
-  RSL headers, the bot detector is not called, and analytics records the request with
-  `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token, or
+  can read as `/robots.txt` while another path is served. Pass `raw_path` only when it is the
+  original site-root path as received and the application serves the corresponding public
+  file after its own routing or rewrites; otherwise leave it unset. The result is a bare
+  allow with no RSL headers, the bot detector is not called, and when analytics is enabled
+  the request is recorded with `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token, or
   any `Authorization` field with the `License` scheme (even with an empty token), is handled
   as on any other path. Only the exact, case-sensitive path at the site root matches (query
-  string ignored, nothing percent-decoded, no fragment). See the README for where to find
-  `raw_path` under ASGI and WSGI. The TypeScript and PHP SDKs exempt the same two files;
+  string ignored, nothing percent-decoded, no fragment). See the README for what ASGI and
+  WSGI servers provide and when it differs from the path as received. The TypeScript and PHP SDKs exempt the same two files;
   the `raw_path` requirement is specific to this SDK, whose callers build the URL. (STC-1190)
 - **License-less mint on the Agreement path.** `obtain_license_token()` no longer raises when
   no `<content>` block path-matches the resource. It mints license-less against
@@ -50,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 
 - The conformance runner passes a scenario's `request.method` to the SDK (default `GET`), and
-  the path of its `request.url` as `raw_path` (cut at the `?`, nothing decoded).
+  the path of its `request.url` as `raw_path` (the part after the authority, cut at the `?`
+  and `#`, nothing decoded; left unset when the URL has no scheme and authority).
 
 ## [1.0.0] — 2026-07-15
 
