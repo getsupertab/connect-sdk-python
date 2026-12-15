@@ -11,9 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`supertab_base_url`** on `obtain_license_token()` — overrides the API host for a single
   call. Defaults to `SupertabConnect.get_base_url()`.
+- **`HandleRequestContext.raw_path`** (optional, last field, defaults to `None`): the path
+  of the request as the application serves it, without the query string and without any
+  decoding or normalising. When set, the `robots.txt` / `license.xml` exemption below also
+  requires it to match exactly, so a URL that `httpx` normalised or that was assembled from
+  a crafted `Host` header cannot make another path look like `/robots.txt`. The SDK never
+  sets it itself.
 
 ### Changed
 
+- **`robots.txt` and `license.xml` are readable without a token.** `handle_request()` now
+  allows `GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no
+  license token, in every enforcement mode, so a site no longer has to skip
+  `handle_request()` for those two files. The result is a bare allow with no RSL headers,
+  the bot detector is not called, and analytics records the request with
+  `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token,
+  or a `License` scheme with an empty token, is handled as on any other path. Only the
+  exact, case-sensitive path at the site root matches (query string ignored, nothing
+  percent-decoded, no fragment). `httpx` has already removed literal dot segments from the
+  URL and uppercased the method by then; see the README. Matches the TypeScript and PHP
+  SDKs. (STC-1190)
 - **License-less mint on the Agreement path.** `obtain_license_token()` no longer raises when
   no `<content>` block path-matches the resource. It mints license-less against
   `{supertab_base_url}/token` and lets the backend resolve the merchant system from the
@@ -26,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is on the `supertab_base_url` host is chosen over a more specific match from another
   provider, so client credentials never go to a third party when a Supertab block also
   matches. Matches the TypeScript and PHP SDKs.
+
+### Internal
+
+- The conformance runner passes a scenario's `request.method` to the SDK (default `GET`).
 
 ## [1.0.0] — 2026-07-15
 

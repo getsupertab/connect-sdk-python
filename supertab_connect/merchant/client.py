@@ -51,6 +51,9 @@ _DEFAULT_BASE_URL = "https://api-connect.supertab.co"
 # host — or at localhost in dev — without moving token/JWKS/verify traffic.
 _DEFAULT_ANALYTICS_BASE_URL = "https://ingest-connect.supertab.co"
 _STATUS_PATH = "/.well-known/supertab/status"
+# Files a crawler has to read before it can know whether it needs a token at all, so reads of
+# them are never gated. Matched against the exact, case-sensitive path at the site root.
+_PUBLIC_FILE_PATHS = frozenset({"/robots.txt", "/license.xml"})
 
 
 class SupertabConnect:
@@ -301,6 +304,28 @@ class SupertabConnect:
         raw_path = request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace")
         return raw_path == _STATUS_PATH
 
+    @staticmethod
+    def _is_public_file_read(request: Request, context: HandleRequestContext | None) -> bool:
+        """Whether the request is a read (``GET`` or ``HEAD``) of robots.txt or license.xml.
+
+        The path is the URL's *raw* path, compared as written: case-sensitive, at the site
+        root, no trailing slash and no percent-decoding. Only the query string is ignored. A
+        URL with a fragment never matches, since a request target cannot carry one. httpx has
+        already removed literal dot segments from the URL by the time it gets here, and the URL
+        is usually assembled by the caller (often from the client's ``Host`` header), so when
+        the context carries the path the application really serves
+        (``HandleRequestContext.raw_path``) that must be exactly one of the two paths as well.
+        It can only narrow the exemption.
+        """
+        if request.method not in ("GET", "HEAD"):
+            return False
+        raw_path = context.raw_path if context else None
+        if raw_path is not None and raw_path not in _PUBLIC_FILE_PATHS:
+            return False
+        if "#" in str(request.url):
+            return False
+        return request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace") in _PUBLIC_FILE_PATHS
+
     async def handle_request(self, request: Request, context: HandleRequestContext | None = None) -> HandlerResult:
         # The self-report status probe short-circuits ahead of everything else: it is answered
         # directly (never forwarded to origin) and emits no analytics.
@@ -358,6 +383,24 @@ class SupertabConnect:
                 context,
                 has_token=has_token,
                 token_outcome="valid",
+                final_action="allow",
+            )
+            return {"action": HandlerAction.ALLOW}
+
+        # No usable token from here on.
+        # robots.txt and license.xml are readable without a token, in every enforcement mode: a
+        # crawler fetches them to learn the site's terms before it holds a license, and a
+        # blocked robots.txt reads as "no rules" rather than "keep out". A token that is sent
+        # was already handled above, exactly as on any other path, and a License header with
+        # nothing after it is not a token-less read either: it falls through to the checks
+        # below, as it always has.
+        sent_license_scheme = bool(auth_parts) and auth_parts[0].lower() == "license"
+        if not sent_license_scheme and self._is_public_file_read(request, context):
+            self._emit_analytics(
+                request,
+                context,
+                has_token=has_token,
+                token_outcome="absent",
                 final_action="allow",
             )
             return {"action": HandlerAction.ALLOW}

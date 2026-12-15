@@ -97,7 +97,9 @@ and enforcement mode when no token is present. It returns either
 which carries per-request signals supplied by an upstream CDN/proxy
 (`source_cdn`, `client_ip`, `request_id`, `request_country`, `request_asn`,
 `tls_fingerprint`, and `cdn_signals`). These are recorded on the analytics event
-when present; for direct SDK use the context can be omitted.
+when present; for direct SDK use the context can be omitted. It also takes an
+optional `raw_path`, described under
+[`robots.txt` and `license.xml`](#robotstxt-and-licensexml) below.
 
 `cdn_signals` is a `CdnRequestSignals` object carrying the richer
 spoof-detection signals that cannot be read from the portable request — TLS
@@ -105,6 +107,40 @@ fingerprinting fields, the verified-bot category, the negotiated protocol, and
 so on. These are platform-specific (for example, Cloudflare exposes them on
 `request.cf`), so the SDK takes them from the caller rather than extracting them
 itself. Everything left unset stays `null` on the event.
+
+### `robots.txt` and `license.xml`
+
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no
+license token are always allowed, in every enforcement mode, so crawlers can read
+both files before they hold a license. You do not need to skip `handle_request()`
+for them. The result is a bare `{"action": HandlerAction.ALLOW}` with no RSL
+headers (also in observe mode), the bot detector is not called, and when
+analytics is enabled the decision is recorded with `final_action: "allow"` and
+`token_outcome: "absent"`. A request that carries a license token is handled
+exactly as on any other path, and so is one whose `Authorization` header has the
+`License` scheme with nothing after it.
+
+Only the exact path at the site root matches: case-sensitive, no trailing slash,
+nothing percent-decoded (`/robots%2Etxt` and `/%2e%2e/robots.txt` do not match),
+query string ignored, and never a URL with a fragment. The method must be exactly
+`GET` or `HEAD`.
+
+The path and method are read from the `httpx.Request` you build, so two things
+are worth knowing:
+
+- **The URL may not be the path your application serves.** `httpx` removes
+  literal dot segments when it parses a URL (`/static/../robots.txt` becomes
+  `/robots.txt`), and a URL assembled from the client's `Host` header can be made
+  to read as `/robots.txt` while your application serves another path
+  (`Host: example.com/robots.txt?`). Pass the path your application received as
+  `HandleRequestContext(raw_path=...)`: without the query string and without any
+  decoding or normalising, for example the part of WSGI `RAW_URI` / `REQUEST_URI`
+  or of the ASGI `raw_path` before the `?`. When `raw_path` is set it must be
+  exactly `/robots.txt` or `/license.xml` as well, so it can only narrow the
+  exemption. The SDK has no framework adapters and cannot fill it in for you.
+- **`httpx.Request` uppercases the method**, so a request received as `get` or
+  `head` is seen as `GET` or `HEAD` and is exempt. If that matters for your
+  server, reject such methods before calling `handle_request()`.
 
 See the `examples` directory for complete merchant and customer examples.
 

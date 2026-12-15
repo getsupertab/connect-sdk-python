@@ -65,7 +65,8 @@ async def _enforce(inp: dict) -> dict:
         reset=True,
     )
     req = inp["request"]
-    request = httpx.Request("GET", req["url"], headers=req.get("headers", {}))
+    # The corpus omits the method on plain reads.
+    request = httpx.Request(req.get("method", "GET"), req["url"], headers=req.get("headers", {}))
     res = await inst.handle_request(request)
     return {
         "action": str(res["action"]),
