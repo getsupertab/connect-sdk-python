@@ -6,6 +6,7 @@ STC-1190. Mirrors connect-sdk-typescript ``tests/public-files.test.ts`` and conn
 
 import pickle
 from dataclasses import fields, replace
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -91,6 +92,14 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
     return Harness(monkeypatch)
 
 
+def _target(path: str) -> HandleRequestContext:
+    """The context a caller passes: the request target's path, cut at the "?", nothing decoded.
+
+    A fragment is never part of a request target, so it is cut off as well.
+    """
+    return HandleRequestContext(raw_path=path.split("?", 1)[0].split("#", 1)[0])
+
+
 def _request(
     path_and_query: str,
     *,
@@ -110,7 +119,7 @@ def _request(
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_allows_a_bot_without_a_token(harness: Harness, path: str, method: str, mode: EnforcementMode):
-    result = await harness.sdk(mode).handle_request(_request(path, method=method))
+    result = await harness.sdk(mode).handle_request(_request(path, method=method), _target(path))
 
     # A bare allow: no block, and no RSL signal headers even in observe mode.
     assert result == {"action": HandlerAction.ALLOW}
@@ -132,7 +141,7 @@ async def test_allows_a_bot_without_a_token(harness: Harness, path: str, method:
 
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_ignores_the_query_string(harness: Harness, path: str):
-    result = await harness.sdk().handle_request(_request(f"{path}?v=1"))
+    result = await harness.sdk().handle_request(_request(f"{path}?v=1"), _target(path))
 
     assert result == {"action": HandlerAction.ALLOW}
     assert harness.bot_detector_calls == 0
@@ -142,7 +151,7 @@ async def test_ignores_the_query_string(harness: Harness, path: str):
 async def test_a_non_license_authorization_header_is_not_a_token(harness: Harness, path: str):
     # The SDK only treats "License <token>" as a token; a Bearer header is "no token"
     # everywhere, so the request is still exempt here.
-    result = await harness.sdk().handle_request(_request(path, authorization="Bearer something"))
+    result = await harness.sdk().handle_request(_request(path, authorization="Bearer something"), _target(path))
 
     assert result == {"action": HandlerAction.ALLOW}
     assert harness.verify_calls == []
@@ -172,7 +181,7 @@ async def test_another_path_still_signals_in_observe_mode(harness: Harness):
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", ""])
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_other_methods_on_the_public_paths_keep_the_old_behaviour(harness: Harness, path: str, method: str):
-    blocked = await harness.sdk().handle_request(_request(path, method=method))
+    blocked = await harness.sdk().handle_request(_request(path, method=method), _target(path))
 
     assert blocked["action"] is HandlerAction.BLOCK
     assert blocked.get("status") == 401
@@ -180,7 +189,7 @@ async def test_other_methods_on_the_public_paths_keep_the_old_behaviour(harness:
     assert harness.transport.events[0].final_action == "block"
     assert harness.transport.events[0].token_outcome == "absent"
 
-    signalled = await harness.sdk(EnforcementMode.OBSERVE).handle_request(_request(path, method=method))
+    signalled = await harness.sdk(EnforcementMode.OBSERVE).handle_request(_request(path, method=method), _target(path))
 
     assert signalled["action"] is HandlerAction.ALLOW
     assert signalled["headers"]["X-RSL-Status"] == "token_required"
@@ -195,7 +204,7 @@ async def test_a_method_that_is_not_exactly_get_or_head_is_not_exempt(harness: H
     request = _request(path)
     request.method = method
 
-    result = await harness.sdk().handle_request(request)
+    result = await harness.sdk().handle_request(request, _target(path))
 
     assert result["action"] is HandlerAction.BLOCK
     assert harness.bot_detector_calls == 1
@@ -239,7 +248,8 @@ NOT_PUBLIC = [
 
 @pytest.mark.parametrize("path", NOT_PUBLIC)
 async def test_similar_paths_are_not_exempt(harness: Harness, path: str):
-    result = await harness.sdk().handle_request(_request(path))
+    # The raw path is what the application received, so the URL and it agree; still not exempt.
+    result = await harness.sdk().handle_request(_request(path), _target(path))
 
     assert result["action"] is HandlerAction.BLOCK
     assert result.get("status") == 401
@@ -249,8 +259,8 @@ async def test_similar_paths_are_not_exempt(harness: Harness, path: str):
 
 
 # httpx removes literal dot segments when it parses a URL, so an httpx.Request for one of
-# these already carries the public file's path. Without a raw path to compare against, that
-# is all the SDK can see. (Percent-encoded dot segments are kept, and are in NOT_PUBLIC.)
+# these already carries the public file's path. Only the raw path shows what was requested.
+# (Percent-encoded dot segments are kept, and are in NOT_PUBLIC.)
 NORMALISED_TO_PUBLIC = [
     "/static/../robots.txt",
     "/./robots.txt",
@@ -259,11 +269,11 @@ NORMALISED_TO_PUBLIC = [
 
 
 @pytest.mark.parametrize("path", NORMALISED_TO_PUBLIC)
-async def test_a_url_httpx_has_already_normalised_counts_as_the_public_file(harness: Harness, path: str):
+async def test_a_url_httpx_has_already_normalised_is_not_exempt_without_a_raw_path(harness: Harness, path: str):
     request = _request(path)
     assert request.url.raw_path.decode() in PUBLIC_PATHS
 
-    assert await harness.sdk().handle_request(request) == {"action": HandlerAction.ALLOW}
+    assert (await harness.sdk().handle_request(request))["action"] is HandlerAction.BLOCK
 
 
 @pytest.mark.parametrize("path", NORMALISED_TO_PUBLIC)
@@ -271,6 +281,97 @@ async def test_a_normalised_url_is_not_exempt_when_the_raw_path_says_otherwise(h
     result = await harness.sdk().handle_request(_request(path), HandleRequestContext(raw_path=path))
 
     assert result["action"] is HandlerAction.BLOCK
+
+
+# --- No raw path: the exemption does not apply, and nothing changes from before it existed ---
+
+
+async def _handle_without_token(harness: Harness, mode: EnforcementMode, request: httpx.Request, context):
+    """Run one token-less request through a fresh SDK instance; return what compares across paths."""
+    harness.transport.events.clear()
+    harness.verify_calls.clear()
+    harness.bot_detector_calls = 0
+
+    result = await harness.sdk(mode).handle_request(request, context)
+
+    assert len(harness.transport.events) == 1
+    comparable_event = replace(harness.transport.events[0], path="", timestamp="", request_id="")
+    return result, comparable_event, len(harness.verify_calls), harness.bot_detector_calls
+
+
+@pytest.mark.parametrize("context", [None, HandleRequestContext(), HandleRequestContext(source_cdn="cloudflare")])
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_without_a_raw_path_the_public_files_are_handled_as_any_other_path(
+    harness: Harness, path: str, method: str, mode: EnforcementMode, context: HandleRequestContext | None
+):
+    # The URL alone is assembled by the caller and may not be the path that is served, so it
+    # never grants the exemption on its own.
+    expected = await _handle_without_token(harness, mode, _request("/article", method=method), context)
+    actual = await _handle_without_token(harness, mode, _request(path, method=method), context)
+
+    assert actual == expected
+    assert actual[3] == 1, "handled by the bot detector, as before"
+    if mode is EnforcementMode.ENFORCE:
+        assert actual[0]["action"] is HandlerAction.BLOCK
+        assert actual[0].get("status") == 401
+    if mode is EnforcementMode.OBSERVE:
+        assert actual[0]["headers"]["X-RSL-Status"] == "token_required"
+
+
+def _starlette_style_request(raw_target: bytes) -> tuple[httpx.Request, dict]:
+    """What an ASGI app gets when it turns Starlette's ``request.url`` into an ``httpx.Request``.
+
+    The server percent-decodes the path into ``scope["path"]`` and keeps the bytes it received
+    in ``scope["raw_path"]``. Starlette builds ``request.url`` from the decoded path plus the
+    query string, so an encoded "?" in the path turns into a real one.
+    """
+    raw_path, _, query_string = raw_target.partition(b"?")
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "scheme": "https",
+        "server": ("example.com", 443),
+        "path": unquote(raw_path.decode("ascii")),
+        "raw_path": raw_path,
+        "query_string": query_string,
+        "headers": [(b"host", b"example.com"), (b"user-agent", b"SupertabBot/1.0")],
+    }
+    url = f"https://example.com{scope['path']}"
+    if query_string:
+        url += "?" + query_string.decode("latin-1")
+    return httpx.Request("GET", url, headers={"User-Agent": "SupertabBot/1.0"}), scope
+
+
+async def test_an_encoded_question_mark_read_through_a_decoded_url_is_not_exempt(harness: Harness):
+    # GET /robots.txt%3F/archive: the app routes /robots.txt?/archive, while httpx reads
+    # "?/archive" as the query and sees the path /robots.txt.
+    request, scope = _starlette_style_request(b"/robots.txt%3F/archive")
+    assert request.url.raw_path == b"/robots.txt?/archive"
+    assert scope["raw_path"] == b"/robots.txt%3F/archive"
+
+    without_raw_path = await harness.sdk().handle_request(request)
+    with_raw_path = await harness.sdk().handle_request(request, HandleRequestContext(raw_path=scope["raw_path"]))
+
+    assert without_raw_path["action"] is HandlerAction.BLOCK
+    assert without_raw_path.get("status") == 401
+    assert with_raw_path["action"] is HandlerAction.BLOCK
+    assert harness.bot_detector_calls == 2
+
+
+async def test_a_path_injected_through_the_host_header_is_not_exempt_without_a_raw_path(harness: Harness):
+    # GET /article with "Host: example.com/robots.txt?", and a caller that builds
+    # f"https://{host}{path}".
+    host, target = "example.com/robots.txt?", "/article"
+    request = httpx.Request("GET", f"https://{host}{target}", headers={"User-Agent": "SupertabBot/1.0"})
+    assert request.url.raw_path.split(b"?", 1)[0] == b"/robots.txt"
+
+    result = await harness.sdk().handle_request(request)
+
+    assert result["action"] is HandlerAction.BLOCK
+    assert result.get("status") == 401
+    assert harness.bot_detector_calls == 1
 
 
 # --- Token present: identical to any other path ---
@@ -383,6 +484,57 @@ async def test_an_empty_license_token_is_handled_as_on_any_other_path(
         assert actual[0].get("status") == 401
 
 
+def _request_with_authorization_fields(path: str, *values: str) -> httpx.Request:
+    """A request that carries each value as its own Authorization field, as sent on the wire."""
+    headers = [("User-Agent", "SupertabBot/1.0")] + [("Authorization", value) for value in values]
+    return httpx.Request("GET", f"{ORIGIN}{path}", headers=headers)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(("License", "Bearer x"), id="empty License field first"),
+        pytest.param(("Bearer x", "License"), id="empty License field last"),
+        pytest.param(("License any-token", "Bearer x"), id="License token first"),
+        pytest.param(("Bearer x", "License any-token"), id="License token last"),
+        pytest.param(("Bearer x", "license\tany-token"), id="lowercase License scheme"),
+    ],
+)
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_a_license_scheme_in_any_of_several_authorization_fields_is_not_exempt(
+    harness: Harness, path: str, values: tuple[str, ...], mode: EnforcementMode
+):
+    # httpx joins repeated fields into one value ("License, Bearer x"), which the token parser
+    # does not read as a License token. The client still presented the License scheme, so the
+    # request is handled as on any other path, not as a bare read of the file.
+    request = _request_with_authorization_fields(path, *values)
+    assert request.headers["authorization"] == ", ".join(values)
+
+    expected = await _handle_without_token(
+        harness, mode, _request_with_authorization_fields("/article", *values), _target("/article")
+    )
+    actual = await _handle_without_token(harness, mode, request, _target(path))
+
+    # Whatever the joined value amounts to (no token, or a token that fails verification), the
+    # public file gets exactly what /article gets.
+    assert actual == expected
+    if mode is EnforcementMode.ENFORCE:
+        assert actual[0]["action"] is HandlerAction.BLOCK
+        assert actual[0].get("status") == 401
+
+
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_several_authorization_fields_without_a_license_scheme_are_still_exempt(harness: Harness, path: str):
+    request = _request_with_authorization_fields(path, "Bearer x", "Basic eA==")
+
+    result = await harness.sdk().handle_request(request, _target(path))
+
+    assert result == {"action": HandlerAction.ALLOW}
+    assert harness.bot_detector_calls == 0
+    assert harness.verify_calls == []
+
+
 # --- Raw path: the decision is made on the path the application really serves ---
 
 
@@ -419,6 +571,68 @@ async def test_the_raw_path_must_match_as_well_as_the_url(harness: Harness, raw_
 
 async def test_the_raw_path_cannot_exempt_a_url_that_does_not_match(harness: Harness):
     result = await harness.sdk().handle_request(_request("/article"), HandleRequestContext(raw_path="/robots.txt"))
+
+    assert result["action"] is HandlerAction.BLOCK
+
+
+@pytest.mark.parametrize("raw_path", ["/license.xml", b"/license.xml"])
+async def test_a_robots_txt_url_with_the_license_xml_raw_path_is_not_exempt(harness: Harness, raw_path: str | bytes):
+    # Each is a public path on its own, but they name different files.
+    result = await harness.sdk().handle_request(_request("/robots.txt"), HandleRequestContext(raw_path=raw_path))
+
+    assert result["action"] is HandlerAction.BLOCK
+    assert harness.bot_detector_calls == 1
+
+
+@pytest.mark.parametrize("raw_path", ["/robots.txt", b"/robots.txt"])
+async def test_a_license_xml_url_with_the_robots_txt_raw_path_is_not_exempt(harness: Harness, raw_path: str | bytes):
+    result = await harness.sdk().handle_request(_request("/license.xml"), HandleRequestContext(raw_path=raw_path))
+
+    assert result["action"] is HandlerAction.BLOCK
+    assert harness.bot_detector_calls == 1
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_a_raw_path_given_as_bytes_is_accepted(harness: Harness, path: str, method: str):
+    # ASGI servers hand over scope["raw_path"] as bytes.
+    result = await harness.sdk().handle_request(
+        _request(f"{path}?v=1", method=method), HandleRequestContext(raw_path=path.encode())
+    )
+
+    assert result == {"action": HandlerAction.ALLOW}
+    assert harness.bot_detector_calls == 0
+    assert harness.transport.events[0].final_action == "allow"
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        b"/article",
+        b"/robots.txt?v=1",
+        b"/robots%2Etxt",
+        b"/static/../robots.txt",
+        b"/Robots.txt",
+        b"robots.txt",
+        b"",
+        # Not ASCII: never a public path, and never an error.
+        b"/robots.txt\xff",
+        b"\xff/robots.txt",
+        "/robots.txt\u00e9".encode(),
+        b"\x80",
+    ],
+)
+async def test_a_raw_path_given_as_bytes_must_match_exactly(harness: Harness, raw_path: bytes):
+    result = await harness.sdk().handle_request(_request("/robots.txt"), HandleRequestContext(raw_path=raw_path))
+
+    assert result["action"] is HandlerAction.BLOCK
+    assert result.get("status") == 401
+    assert harness.bot_detector_calls == 1
+
+
+@pytest.mark.parametrize("raw_path", ["/robots.txt\u00e9", "/r\u00f6bots.txt", "/robots.txt\x00"])
+async def test_a_raw_path_string_that_is_not_ascii_is_not_exempt(harness: Harness, raw_path: str):
+    result = await harness.sdk().handle_request(_request("/robots.txt"), HandleRequestContext(raw_path=raw_path))
 
     assert result["action"] is HandlerAction.BLOCK
 
@@ -496,7 +710,6 @@ async def test_a_context_pickled_before_raw_path_existed_is_handled_as_without_o
     actual = await harness.sdk().handle_request(_request(path), restored)
 
     assert actual == expected
-    assert [e.final_action for e in harness.transport.events] == (
-        ["allow", "allow"] if path == "/robots.txt" else ["block", "block"]
-    )
+    # Without a raw path neither is exempt.
+    assert [e.final_action for e in harness.transport.events] == ["block", "block"]
     assert harness.transport.events[1].source_cdn == "cloudflare"

@@ -80,14 +80,13 @@ class HandleRequestContext:
     tls_fingerprint: str | None = None
     # Capture-v2 CDN plumbing not derivable from the portable Request (e.g. Cloudflare request.cf).
     cdn_signals: "CdnRequestSignals | None" = None
-    # Path of the request exactly as the application serves it: no query string, no decoding,
-    # no dot-segment removal (e.g. WSGI RAW_URI/REQUEST_URI or ASGI raw_path, cut at the "?").
-    # When set, the robots.txt / license.xml exemption in handle_request() also requires it to
-    # be exactly one of those paths, so it can only narrow the exemption. Set it when the
-    # request URL may not match what is served: a URL assembled from the Host header, or one
-    # that httpx or your framework normalised. Keep it last and defaulted, so contexts built
+    # Path of the request target exactly as the application received it: no query string, no
+    # decoding, no dot-segment removal (e.g. ASGI scope["raw_path"], or WSGI RAW_URI /
+    # REQUEST_URI cut at the "?"). str, or bytes as ASGI supplies it. The robots.txt /
+    # license.xml exemption in handle_request() applies only when it is set, is exactly one of
+    # those paths, and equals the URL's path. Keep it last and defaulted, so contexts built
     # positionally or pickled before it existed keep working.
-    raw_path: str | None = None
+    raw_path: str | bytes | None = None
 
 
 class AllowHandlerResult(TypedDict):

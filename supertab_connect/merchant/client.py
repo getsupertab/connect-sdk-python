@@ -308,23 +308,29 @@ class SupertabConnect:
     def _is_public_file_read(request: Request, context: HandleRequestContext | None) -> bool:
         """Whether the request is a read (``GET`` or ``HEAD``) of robots.txt or license.xml.
 
-        The path is the URL's *raw* path, compared as written: case-sensitive, at the site
-        root, no trailing slash and no percent-decoding. Only the query string is ignored. A
-        URL with a fragment never matches, since a request target cannot carry one. httpx has
-        already removed literal dot segments from the URL by the time it gets here, and the URL
-        is usually assembled by the caller (often from the client's ``Host`` header), so when
-        the context carries the path the application really serves
-        (``HandleRequestContext.raw_path``) that must be exactly one of the two paths as well.
-        It can only narrow the exemption.
+        The decision rests on ``HandleRequestContext.raw_path``, the path the application
+        received: without it the request is never exempt. The URL alone is not enough, since
+        the caller assembles it (often from the client's ``Host`` header, or from a path the
+        framework already decoded) and httpx removes literal dot segments from it, so it can
+        read as ``/robots.txt`` while the application serves another path. ``raw_path`` must be
+        exactly one of the two paths (``str``, or ASCII ``bytes`` as ASGI supplies it), and the
+        URL's raw path (query string ignored) must be that same path. Both are compared as
+        written: case-sensitive, at the site root, no trailing slash and no percent-decoding.
+        A URL with a fragment never matches, since a request target cannot carry one.
         """
         if request.method not in ("GET", "HEAD"):
             return False
         raw_path = context.raw_path if context else None
-        if raw_path is not None and raw_path not in _PUBLIC_FILE_PATHS:
+        if isinstance(raw_path, bytes):
+            try:
+                raw_path = raw_path.decode("ascii")
+            except UnicodeDecodeError:
+                return False
+        if not isinstance(raw_path, str) or raw_path not in _PUBLIC_FILE_PATHS:
             return False
         if "#" in str(request.url):
             return False
-        return request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace") in _PUBLIC_FILE_PATHS
+        return request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace") == raw_path
 
     async def handle_request(self, request: Request, context: HandleRequestContext | None = None) -> HandlerResult:
         # The self-report status probe short-circuits ahead of everything else: it is answered
@@ -393,8 +399,13 @@ class SupertabConnect:
         # blocked robots.txt reads as "no rules" rather than "keep out". A token that is sent
         # was already handled above, exactly as on any other path, and a License header with
         # nothing after it is not a token-less read either: it falls through to the checks
-        # below, as it always has.
-        sent_license_scheme = bool(auth_parts) and auth_parts[0].lower() == "license"
+        # below, as it always has. Each Authorization field is checked on its own, since httpx
+        # joins repeated fields ("License, Bearer x") into a value that hides the scheme.
+        sent_license_scheme = any(
+            value.split(None, 1)[0].lower() == "license"
+            for value in request.headers.get_list("authorization")
+            if value.strip()
+        )
         if not sent_license_scheme and self._is_public_file_read(request, context):
             self._emit_analytics(
                 request,

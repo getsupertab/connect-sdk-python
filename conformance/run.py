@@ -12,6 +12,7 @@ import asyncio
 import json
 import re
 import sys
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -25,7 +26,7 @@ from supertab_connect import (
 )
 from supertab_connect.customer.content_parser import _parse_content_elements
 from supertab_connect.customer.token import _find_serverless_usage_content, _select_token_endpoint
-from supertab_connect.types import InvalidLicenseToken
+from supertab_connect.types import HandleRequestContext, InvalidLicenseToken
 
 MOCK_ORIGIN = "http://localhost:9999"
 
@@ -67,7 +68,10 @@ async def _enforce(inp: dict) -> dict:
     req = inp["request"]
     # The corpus omits the method on plain reads.
     request = httpx.Request(req.get("method", "GET"), req["url"], headers=req.get("headers", {}))
-    res = await inst.handle_request(request)
+    # The path as a server would receive it: cut at the "?" (and the "#", which never reaches
+    # one), nothing decoded and no dot segments removed, unlike the httpx URL.
+    context = HandleRequestContext(raw_path=urlsplit(req["url"]).path)
+    res = await inst.handle_request(request, context)
     return {
         "action": str(res["action"]),
         "status": res.get("status"),

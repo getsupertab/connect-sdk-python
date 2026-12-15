@@ -12,25 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`supertab_base_url`** on `obtain_license_token()` — overrides the API host for a single
   call. Defaults to `SupertabConnect.get_base_url()`.
 - **`HandleRequestContext.raw_path`** (optional, last field, defaults to `None`): the path
-  of the request as the application serves it, without the query string and without any
-  decoding or normalising. When set, the `robots.txt` / `license.xml` exemption below also
-  requires it to match exactly, so a URL that `httpx` normalised or that was assembled from
-  a crafted `Host` header cannot make another path look like `/robots.txt`. The SDK never
-  sets it itself.
+  of the request target as the server received it, without the query string and without any
+  decoding or normalising, as `str` or `bytes` (ASGI `scope["raw_path"]` can be passed as
+  is). The `robots.txt` / `license.xml` exemption below applies only when it is set. The SDK
+  never sets it itself.
 
 ### Changed
 
-- **`robots.txt` and `license.xml` are readable without a token.** `handle_request()` now
-  allows `GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no
-  license token, in every enforcement mode, so a site no longer has to skip
-  `handle_request()` for those two files. The result is a bare allow with no RSL headers,
-  the bot detector is not called, and analytics records the request with
-  `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token,
-  or a `License` scheme with an empty token, is handled as on any other path. Only the
-  exact, case-sensitive path at the site root matches (query string ignored, nothing
-  percent-decoded, no fragment). `httpx` has already removed literal dot segments from the
-  URL and uppercased the method by then; see the README. Matches the TypeScript and PHP
-  SDKs. (STC-1190)
+- **`robots.txt` and `license.xml` are readable without a token when `raw_path` is passed.**
+  `handle_request()` now allows `GET` and `HEAD` requests for `/robots.txt` and
+  `/license.xml` that carry no license token, in every enforcement mode, provided the
+  context's `raw_path` is exactly that path and the request URL's path is the same, so a
+  site no longer has to skip `handle_request()` for those two files. Without `raw_path` they
+  are enforced as before: the URL alone is assembled by the caller (often from the client's
+  `Host` header or an already decoded path) and `httpx` removes dot segments from it, so it
+  can read as `/robots.txt` while another path is served. The result is a bare allow with no
+  RSL headers, the bot detector is not called, and analytics records the request with
+  `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token, or
+  any `Authorization` field with the `License` scheme (even with an empty token), is handled
+  as on any other path. Only the exact, case-sensitive path at the site root matches (query
+  string ignored, nothing percent-decoded, no fragment). See the README for where to find
+  `raw_path` under ASGI and WSGI. The TypeScript and PHP SDKs exempt the same two files;
+  the `raw_path` requirement is specific to this SDK, whose callers build the URL. (STC-1190)
 - **License-less mint on the Agreement path.** `obtain_license_token()` no longer raises when
   no `<content>` block path-matches the resource. It mints license-less against
   `{supertab_base_url}/token` and lets the backend resolve the merchant system from the
@@ -46,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
-- The conformance runner passes a scenario's `request.method` to the SDK (default `GET`).
+- The conformance runner passes a scenario's `request.method` to the SDK (default `GET`), and
+  the path of its `request.url` as `raw_path` (cut at the `?`, nothing decoded).
 
 ## [1.0.0] — 2026-07-15
 

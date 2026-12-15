@@ -5,7 +5,13 @@ import logging
 
 import httpx
 
-from supertab_connect import EnforcementMode, HandlerAction, SupertabConnect, SupertabConnectConfig
+from supertab_connect import (
+    EnforcementMode,
+    HandlerAction,
+    HandleRequestContext,
+    SupertabConnect,
+    SupertabConnectConfig,
+)
 
 logging.basicConfig(level=logging.DEBUG)
 
@@ -33,8 +39,13 @@ async def main() -> None:
         },
     )
 
+    # The path of the request target as your server received it: no query string, nothing
+    # decoded (ASGI: scope["raw_path"]; WSGI: RAW_URI or REQUEST_URI cut at the "?", where the
+    # server sets one). Without it, /robots.txt and /license.xml are enforced like any other path.
+    context = HandleRequestContext(raw_path="/premium/article")
+
     async with client:
-        result = await client.handle_request(request)
+        result = await client.handle_request(request, context)
 
     if result["action"] is HandlerAction.BLOCK:
         print("BLOCK request")

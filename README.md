@@ -98,7 +98,8 @@ which carries per-request signals supplied by an upstream CDN/proxy
 (`source_cdn`, `client_ip`, `request_id`, `request_country`, `request_asn`,
 `tls_fingerprint`, and `cdn_signals`). These are recorded on the analytics event
 when present; for direct SDK use the context can be omitted. It also takes an
-optional `raw_path`, described under
+optional `raw_path`, which `/robots.txt` and `/license.xml` need in order to be
+readable without a token; see
 [`robots.txt` and `license.xml`](#robotstxt-and-licensexml) below.
 
 `cdn_signals` is a `CdnRequestSignals` object carrying the richer
@@ -111,36 +112,62 @@ itself. Everything left unset stays `null` on the event.
 ### `robots.txt` and `license.xml`
 
 `GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no
-license token are always allowed, in every enforcement mode, so crawlers can read
-both files before they hold a license. You do not need to skip `handle_request()`
-for them. The result is a bare `{"action": HandlerAction.ALLOW}` with no RSL
-headers (also in observe mode), the bot detector is not called, and when
+license token can be allowed in every enforcement mode, so crawlers can read
+both files before they hold a license. **This applies only when you pass the
+request's raw path as `HandleRequestContext(raw_path=...)`.** Without it, or with
+`raw_path=None`, these requests go through normal enforcement exactly like any
+other path, as in earlier releases.
+
+When it applies, the result is a bare `{"action": HandlerAction.ALLOW}` with no
+RSL headers (also in observe mode), the bot detector is not called, and when
 analytics is enabled the decision is recorded with `final_action: "allow"` and
 `token_outcome: "absent"`. A request that carries a license token is handled
-exactly as on any other path, and so is one whose `Authorization` header has the
-`License` scheme with nothing after it.
+exactly as on any other path, and so is one with any `Authorization` field that
+uses the `License` scheme, even with nothing after it.
 
-Only the exact path at the site root matches: case-sensitive, no trailing slash,
-nothing percent-decoded (`/robots%2Etxt` and `/%2e%2e/robots.txt` do not match),
-query string ignored, and never a URL with a fragment. The method must be exactly
-`GET` or `HEAD`.
+`raw_path` is required because the SDK cannot trust the `httpx.Request` URL on
+its own: you build that URL, usually from the client's `Host` header and often
+from a path your framework has already decoded, and `httpx` removes literal dot
+segments when it parses it. So the URL can read as `/robots.txt` while your
+application serves another path, for example `Host: example.com/robots.txt?`
+with a request for `/article`, or `/robots.txt%3F/archive` once a framework has
+decoded the `%3F` into a real `?`.
 
-The path and method are read from the `httpx.Request` you build, so two things
-are worth knowing:
+Pass the path of the request target exactly as your server received it: no
+query string, nothing percent-decoded, no dot segments removed. It may be a
+`str`, or `bytes` as ASGI supplies it. The exemption applies only when
+`raw_path` is exactly `/robots.txt` or `/license.xml` and the URL's path is that
+same path (case-sensitive, at the site root, no trailing slash, query string
+ignored, never a URL with a fragment), and the method is exactly `GET` or
+`HEAD`. Anything else, including bytes that are not ASCII, is simply not exempt.
+The SDK has no framework adapters and cannot fill `raw_path` in for you. Where to
+find it:
 
-- **The URL may not be the path your application serves.** `httpx` removes
-  literal dot segments when it parses a URL (`/static/../robots.txt` becomes
-  `/robots.txt`), and a URL assembled from the client's `Host` header can be made
-  to read as `/robots.txt` while your application serves another path
-  (`Host: example.com/robots.txt?`). Pass the path your application received as
-  `HandleRequestContext(raw_path=...)`: without the query string and without any
-  decoding or normalising, for example the part of WSGI `RAW_URI` / `REQUEST_URI`
-  or of the ASGI `raw_path` before the `?`. When `raw_path` is set it must be
-  exactly `/robots.txt` or `/license.xml` as well, so it can only narrow the
-  exemption. The SDK has no framework adapters and cannot fill it in for you.
-- **`httpx.Request` uppercases the method**, so a request received as `get` or
-  `head` is seen as `GET` or `HEAD` and is exempt. If that matters for your
-  server, reject such methods before calling `handle_request()`.
+- **ASGI** (Starlette, FastAPI, Django's ASGI handler, and so on):
+  `scope["raw_path"]`. The ASGI spec defines it as the path bytes as received,
+  without the query string. It is optional, so it may be missing; then the
+  exemption does not apply. Do not use `scope["path"]` or Starlette's
+  `request.url.path`, which are decoded.
+
+  ```python
+  context = HandleRequestContext(raw_path=request.scope.get("raw_path"))
+  result = await client.handle_request(httpx_request, context)
+  ```
+
+- **WSGI**: PEP 3333 has no raw path. Some servers add one: gunicorn sets
+  `environ["RAW_URI"]`, and Werkzeug's development server sets both
+  `RAW_URI` and `REQUEST_URI` to the full request target, query string included,
+  so cut it at the `?`. Do not use `PATH_INFO`, which gunicorn and Werkzeug
+  percent-decode.
+
+  ```python
+  raw_uri = environ.get("RAW_URI") or environ.get("REQUEST_URI")
+  context = HandleRequestContext(raw_path=raw_uri.split("?", 1)[0] if raw_uri else None)
+  ```
+
+`httpx.Request` uppercases the method, so a request received as `get` or `head`
+is seen as `GET` or `HEAD` and can be exempt. If that matters for your server,
+reject such methods before calling `handle_request()`.
 
 See the `examples` directory for complete merchant and customer examples.
 
