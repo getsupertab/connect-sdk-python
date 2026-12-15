@@ -162,7 +162,10 @@ adapters and cannot fill `raw_path` in for you. What servers provide:
   Werkzeug's development server sets `RAW_URI` and `REQUEST_URI`, to the
   request target including its query string, so cut it at the `?`. Werkzeug
   fills both after CPython's `http.server` has collapsed leading slashes, so
-  `//robots.txt` arrives there as `/robots.txt`. An absolute-form target
+  `//robots.txt` arrives there as `/robots.txt` and, with the snippet below, is
+  exempt even though the request target was not exactly `/robots.txt`. If you
+  need the exact target under Werkzeug's development server, leave `raw_path`
+  unset. An absolute-form target
   (`GET https://example.com/robots.txt HTTP/1.1`) keeps its scheme and
   authority in these values; the snippet below passes nothing for it, so it
   is not exempt. Do not use `PATH_INFO`, which gunicorn and Werkzeug
