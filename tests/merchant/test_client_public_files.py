@@ -40,11 +40,8 @@ class RecordingTransport:
 
 
 class Harness:
-    """One SDK instance whose bot detector counts every request as a bot.
-
-    The outcome therefore never rests on the detector's heuristics, and any token verification
-    that does run goes through a stub that records the call (so no billing event is sent).
-    """
+    """An SDK whose bot detector flags every request and whose token verification is a stub
+    that records each call, so no billing event is sent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._monkeypatch = monkeypatch
@@ -94,10 +91,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
 
 
 def _target(path: str) -> HandleRequestContext:
-    """The context a caller passes: the request target's path, cut at the "?", nothing decoded.
-
-    A fragment is never part of a request target, so it is cut off as well.
-    """
+    """The context a caller passes: the request target's path, cut at the "?" and "#"."""
     return HandleRequestContext(raw_path=path.split("?", 1)[0].split("#", 1)[0])
 
 
@@ -150,8 +144,7 @@ async def test_ignores_the_query_string(harness: Harness, path: str):
 
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_a_non_license_authorization_header_is_not_a_token(harness: Harness, path: str):
-    # The SDK only treats "License <token>" as a token; a Bearer header is "no token"
-    # everywhere, so the request is still exempt here.
+    # Only "License <token>" is a token, so a Bearer header leaves the request exempt.
     result = await harness.sdk().handle_request(_request(path, authorization="Bearer something"), _target(path))
 
     assert result == {"action": HandlerAction.ALLOW}
@@ -199,9 +192,8 @@ async def test_other_methods_on_the_public_paths_keep_the_old_behaviour(harness:
 @pytest.mark.parametrize("method", ["get", "head", "Get", None])
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 async def test_a_method_that_is_not_exactly_get_or_head_is_not_exempt(harness: Harness, path: str, method: str | None):
-    # httpx.Request uppercases the method it is constructed with, so a request can only carry
-    # one of these if the caller set it afterwards. The SDK compares it as it finds it:
-    # lowercase is a different method on the wire, and None means the caller did not say.
+    # httpx uppercases the method on construction, so these only occur if set afterwards.
+    # The SDK compares the method as it finds it.
     request = _request(path)
     request.method = method
 
@@ -259,9 +251,8 @@ async def test_similar_paths_are_not_exempt(harness: Harness, path: str):
     assert harness.transport.events[0].final_action == "block"
 
 
-# httpx removes literal dot segments when it parses a URL, so an httpx.Request for one of
-# these already carries the public file's path. Only the raw path shows what was requested.
-# (Percent-encoded dot segments are kept, and are in NOT_PUBLIC.)
+# httpx removes literal dot segments, so these URLs already read as a public file.
+# Only the raw path shows what was requested.
 NORMALISED_TO_PUBLIC = [
     "/static/../robots.txt",
     "/./robots.txt",
@@ -307,8 +298,7 @@ async def _handle_without_token(harness: Harness, mode: EnforcementMode, request
 async def test_without_a_raw_path_the_public_files_are_handled_as_any_other_path(
     harness: Harness, path: str, method: str, mode: EnforcementMode, context: HandleRequestContext | None
 ):
-    # The URL alone is assembled by the caller and may not be the path that is served, so it
-    # never grants the exemption on its own.
+    # The caller-built URL never grants the exemption on its own.
     expected = await _handle_without_token(harness, mode, _request("/article", method=method), context)
     actual = await _handle_without_token(harness, mode, _request(path, method=method), context)
 
@@ -322,12 +312,8 @@ async def test_without_a_raw_path_the_public_files_are_handled_as_any_other_path
 
 
 def _request_from_decoded_path(raw_target: bytes) -> tuple[httpx.Request, dict]:
-    """An ``httpx.Request`` that a caller assembles by hand from the decoded ASGI path.
-
-    The server percent-decodes the path into ``scope["path"]`` and keeps the bytes it received
-    in ``scope["raw_path"]``. A caller that builds the URL as ``f"https://{host}{scope['path']}"``
-    plus the query string turns an encoded "?" in the path into a real one.
-    """
+    """An ``httpx.Request`` built from the decoded ASGI ``scope["path"]``, so an encoded "?"
+    in the path becomes a real one; ``scope["raw_path"]`` keeps the bytes as received."""
     raw_path, _, query_string = raw_target.partition(b"?")
     scope = {
         "type": "http",
@@ -346,8 +332,7 @@ def _request_from_decoded_path(raw_target: bytes) -> tuple[httpx.Request, dict]:
 
 
 async def test_an_encoded_question_mark_in_a_url_built_from_the_decoded_path_is_not_exempt(harness: Harness):
-    # GET /robots.txt%3F/archive: the app routes /robots.txt?/archive, while httpx reads
-    # "?/archive" as the query and sees the path /robots.txt.
+    # GET /robots.txt%3F/archive: httpx sees the path /robots.txt and the query "?/archive".
     request, scope = _request_from_decoded_path(b"/robots.txt%3F/archive")
     assert request.url.raw_path == b"/robots.txt?/archive"
     assert scope["raw_path"] == b"/robots.txt%3F/archive"
@@ -362,8 +347,7 @@ async def test_an_encoded_question_mark_in_a_url_built_from_the_decoded_path_is_
 
 
 async def test_a_path_injected_through_the_host_header_is_not_exempt_without_a_raw_path(harness: Harness):
-    # GET /article with "Host: example.com/robots.txt?", and a caller that builds
-    # f"https://{host}{path}".
+    # GET /article with "Host: example.com/robots.txt?", URL built as f"https://{host}{path}".
     host, target = "example.com/robots.txt?", "/article"
     request = httpx.Request("GET", f"https://{host}{target}", headers={"User-Agent": "SupertabBot/1.0"})
     assert request.url.raw_path.split(b"?", 1)[0] == b"/robots.txt"
@@ -379,11 +363,8 @@ async def test_a_path_injected_through_the_host_header_is_not_exempt_without_a_r
 
 
 async def _handle_with_token(harness: Harness, mode: EnforcementMode, path: str, authorization: str):
-    """Run one request through a fresh SDK instance and return what can be compared across paths.
-
-    The context carries a matching raw path, so on the public files the exemption would apply
-    if it were not for the token: what is compared is the token path winning over it.
-    """
+    """Run one request, with a matching raw path, through a fresh SDK instance; return what
+    compares across paths."""
     harness.transport.events.clear()
     harness.verify_calls.clear()
     harness.bot_detector_calls = 0
@@ -479,8 +460,7 @@ async def test_a_token_with_a_lowercase_scheme_or_other_whitespace_is_still_veri
 async def test_an_empty_license_token_is_handled_as_on_any_other_path(
     harness: Harness, path: str, authorization: str, mode: EnforcementMode
 ):
-    # A License header with nothing after it is not a bare read of the file: the client tried
-    # to present a token. It gets whatever any other path gets, not the exemption.
+    # The client tried to present a token, so it gets what any other path gets.
     expected = await _handle_with_token(harness, mode, "/article", authorization)
     actual = await _handle_with_token(harness, mode, path, authorization)
 
@@ -512,9 +492,8 @@ def _request_with_authorization_fields(path: str, *values: str) -> httpx.Request
 async def test_a_license_scheme_in_any_of_several_authorization_fields_is_not_exempt(
     harness: Harness, path: str, values: tuple[str, ...], mode: EnforcementMode
 ):
-    # httpx joins repeated fields into one value ("License, Bearer x"), which the token parser
-    # does not read as a License token. The client still presented the License scheme, so the
-    # request is handled as on any other path, not as a bare read of the file.
+    # httpx joins repeated fields ("License, Bearer x"), hiding the scheme from the token
+    # parser; the client still presented it, so the request is handled as on any other path.
     request = _request_with_authorization_fields(path, *values)
     assert request.headers["authorization"] == ", ".join(values)
 
@@ -523,8 +502,7 @@ async def test_a_license_scheme_in_any_of_several_authorization_fields_is_not_ex
     )
     actual = await _handle_without_token(harness, mode, request, _target(path))
 
-    # Whatever the joined value amounts to (no token, or a token that fails verification), the
-    # public file gets exactly what /article gets.
+    # Whatever the joined value amounts to, the public file gets what /article gets.
     assert actual == expected
     if mode is EnforcementMode.ENFORCE:
         assert actual[0]["action"] is HandlerAction.BLOCK
@@ -644,8 +622,8 @@ async def test_a_raw_path_string_that_is_not_ascii_is_not_exempt(harness: Harnes
     assert result["action"] is HandlerAction.BLOCK
 
 
-# A caller that assembles the URL from the client's Host header and the request target, and
-# passes the request target's path as raw_path (what a WSGI/ASGI integration has to hand).
+# A caller that builds the URL from the Host header and request target, and passes the
+# target's path as raw_path.
 SPOOFED = [
     # (Host header, request target)
     pytest.param("example.com/robots.txt?", "/article", id="path injected through the Host header"),

@@ -306,17 +306,10 @@ class SupertabConnect:
 
     @staticmethod
     def _is_public_file_read(request: Request, context: HandleRequestContext | None) -> bool:
-        """Whether the request is a read (``GET`` or ``HEAD``) of robots.txt or license.xml.
+        """Whether this is a ``GET``/``HEAD`` of robots.txt or license.xml, judged by ``raw_path``.
 
-        The decision rests on ``HandleRequestContext.raw_path``, the path the application
-        received: without it the request is never exempt. The URL alone is not enough, since
-        the caller assembles it (often from the client's ``Host`` header, or from a path the
-        framework already decoded) and httpx removes literal dot segments from it, so it can
-        read as ``/robots.txt`` while the application serves another path. ``raw_path`` must be
-        exactly one of the two paths (``str``, or ASCII ``bytes`` as ASGI supplies it), and the
-        URL's raw path (query string ignored) must be that same path. Both are compared as
-        written: case-sensitive, at the site root, no trailing slash and no percent-decoding.
-        A URL with a fragment never matches, since a request target cannot carry one.
+        The caller-built URL alone can read as ``/robots.txt`` while another path is served, so
+        ``raw_path`` must be one of the two paths exactly and equal the URL's path.
         """
         if request.method not in ("GET", "HEAD"):
             return False
@@ -393,14 +386,9 @@ class SupertabConnect:
             )
             return {"action": HandlerAction.ALLOW}
 
-        # No usable token from here on.
-        # robots.txt and license.xml are readable without a token, in every enforcement mode: a
-        # crawler fetches them to learn the site's terms before it holds a license, and a
-        # blocked robots.txt reads as "no rules" rather than "keep out". A token that is sent
-        # was already handled above, exactly as on any other path, and a License header with
-        # nothing after it is not a token-less read either: it falls through to the checks
-        # below, as it always has. Each Authorization field is checked on its own, since httpx
-        # joins repeated fields ("License, Bearer x") into a value that hides the scheme.
+        # No usable token from here on. robots.txt and license.xml are readable in every mode, as
+        # crawlers need them before they hold a license. Any License-scheme field (even empty)
+        # opts out; fields are checked one by one, as httpx joins repeated ones.
         sent_license_scheme = any(
             value.split(None, 1)[0].lower() == "license"
             for value in request.headers.get_list("authorization")

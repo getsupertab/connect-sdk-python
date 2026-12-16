@@ -59,11 +59,9 @@ _URL_ORIGIN = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*")
 
 
 def _raw_path(url: str) -> str | None:
-    """The path of a scenario URL as a server would receive it, or None if there is none.
+    """The scenario URL's path as a server would receive it (nothing decoded), or None.
 
-    Everything after the authority, cut at the "?" (and the "#", which never reaches a
-    server), with nothing decoded and no dot segments removed, unlike the httpx URL. Plain
-    string slicing, so it cannot raise on a URL that httpx accepts.
+    Plain string slicing, unlike httpx, so dot segments are kept and it cannot raise.
     """
     origin = _URL_ORIGIN.match(url)
     if origin is None:
