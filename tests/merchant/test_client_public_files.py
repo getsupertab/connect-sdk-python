@@ -1,4 +1,4 @@
-"""robots.txt and license.xml are readable without a license token in every enforcement mode.
+"""robots.txt and license.xml are readable with or without a license token in every enforcement mode.
 
 STC-1190. Mirrors connect-sdk-typescript ``tests/public-files.test.ts`` and connect-sdk-php
 ``tests/SupertabConnectPublicFilesTest.php`` so the three SDKs are tested on the same inputs.
@@ -140,15 +140,6 @@ async def test_ignores_the_query_string(harness: Harness, path: str):
 
     assert result == {"action": HandlerAction.ALLOW}
     assert harness.bot_detector_calls == 0
-
-
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_a_non_license_authorization_header_is_not_a_token(harness: Harness, path: str):
-    # Only "License <token>" is a token, so a Bearer header leaves the request exempt.
-    result = await harness.sdk().handle_request(_request(path, authorization="Bearer something"), _target(path))
-
-    assert result == {"action": HandlerAction.ALLOW}
-    assert harness.verify_calls == []
 
 
 # --- No token: everything else is unchanged ---
@@ -359,116 +350,7 @@ async def test_a_path_injected_through_the_host_header_is_not_exempt_without_a_r
     assert harness.bot_detector_calls == 1
 
 
-# --- Token present: identical to any other path ---
-
-
-async def _handle_with_token(harness: Harness, mode: EnforcementMode, path: str, authorization: str):
-    """Run one request, with a matching raw path, through a fresh SDK instance; return what
-    compares across paths."""
-    harness.transport.events.clear()
-    harness.verify_calls.clear()
-    harness.bot_detector_calls = 0
-
-    result = await harness.sdk(mode).handle_request(_request(path, authorization=authorization), _target(path))
-
-    assert len(harness.transport.events) == 1
-    event = harness.transport.events[0]
-    assert event.path == path
-    comparable_event = replace(event, path="", timestamp="", request_id="")
-    return result, comparable_event, len(harness.verify_calls), harness.bot_detector_calls
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_an_invalid_token_is_handled_as_on_any_other_path(harness: Harness, path: str, mode: EnforcementMode):
-    expected = await _handle_with_token(harness, mode, "/article", "License any-token")
-    result, event, verify_calls, bot_detector_calls = await _handle_with_token(
-        harness, mode, path, "License any-token"
-    )
-
-    assert bot_detector_calls == 0
-    assert (event, verify_calls, bot_detector_calls) == expected[1:]
-    assert event.has_token is True
-    assert event.enforcement_mode == mode.value
-
-    if mode is EnforcementMode.DISABLED:
-        # DISABLED never verifies: allowed, reported as not validated.
-        assert result == {"action": HandlerAction.ALLOW}
-        assert verify_calls == 0
-        assert event.token_outcome == "not_validated"
-        return
-
-    assert verify_calls == 1
-    assert harness.verify_calls[0]["token"] == "any-token"
-    assert harness.verify_calls[0]["url"] == f"{ORIGIN}{path}"
-    assert result["action"] is HandlerAction.BLOCK
-    assert result.get("status") == 401
-    assert event.token_outcome == "expired"
-    assert event.final_action == "block"
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_a_valid_token_is_handled_as_on_any_other_path(harness: Harness, path: str, mode: EnforcementMode):
-    harness.verification = ValidLicenseToken(license_id="lic_123", payload={})
-
-    expected = await _handle_with_token(harness, mode, "/article", "License any-token")
-    actual = await _handle_with_token(harness, mode, path, "License any-token")
-    result, event, verify_calls, bot_detector_calls = actual
-
-    assert actual == expected
-    assert result == {"action": HandlerAction.ALLOW}
-    assert bot_detector_calls == 0
-    assert event.has_token is True
-    assert event.final_action == "allow"
-
-    if mode is EnforcementMode.DISABLED:
-        assert verify_calls == 0
-        assert event.token_outcome == "not_validated"
-        return
-
-    # Verified, and the usage is recorded, exactly as on /article.
-    assert verify_calls == 1
-    assert event.token_outcome == "valid"
-
-
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_a_token_is_still_verified_on_other_methods(harness: Harness, path: str):
-    result = await harness.sdk().handle_request(
-        _request(path, method="POST", authorization="License any-token"), _target(path)
-    )
-
-    assert len(harness.verify_calls) == 1
-    assert result["action"] is HandlerAction.BLOCK
-
-
-@pytest.mark.parametrize("authorization", ["license any-token", "LICENSE\tany-token"])
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_a_token_with_a_lowercase_scheme_or_other_whitespace_is_still_verified(
-    harness: Harness, path: str, authorization: str
-):
-    # This SDK reads the scheme case-insensitively and splits on any whitespace.
-    result = await harness.sdk().handle_request(_request(path, authorization=authorization), _target(path))
-
-    assert len(harness.verify_calls) == 1
-    assert result["action"] is HandlerAction.BLOCK
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("authorization", ["License ", "License", "license  "])
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_an_empty_license_token_is_handled_as_on_any_other_path(
-    harness: Harness, path: str, authorization: str, mode: EnforcementMode
-):
-    # The client tried to present a token, so it gets what any other path gets.
-    expected = await _handle_with_token(harness, mode, "/article", authorization)
-    actual = await _handle_with_token(harness, mode, path, authorization)
-
-    assert actual == expected
-    assert actual[3] == 1, "handled by the bot detector, as before"
-    if mode is EnforcementMode.ENFORCE:
-        assert actual[0]["action"] is HandlerAction.BLOCK
-        assert actual[0].get("status") == 401
+# --- Authorization header on the public files: ignored, whatever it says ---
 
 
 def _request_with_authorization_fields(path: str, *values: str) -> httpx.Request:
@@ -477,47 +359,141 @@ def _request_with_authorization_fields(path: str, *values: str) -> httpx.Request
     return httpx.Request("GET", f"{ORIGIN}{path}", headers=headers)
 
 
+VERIFICATIONS = [
+    pytest.param(ValidLicenseToken(license_id="lic_123", payload={}), id="valid"),
+    pytest.param(InvalidLicenseToken(reason=LicenseTokenInvalidReason.EXPIRED, error="expired"), id="expired"),
+    pytest.param(
+        InvalidLicenseToken(reason=LicenseTokenInvalidReason.INVALID_AUDIENCE, error="audience"),
+        id="issued for another path",
+    ),
+    pytest.param(
+        InvalidLicenseToken(reason=LicenseTokenInvalidReason.SIGNATURE_VERIFICATION_FAILED, error="signature"),
+        id="invalid",
+    ),
+]
+
+# (Authorization fields, whether this SDK's parser reads a License token from them.)
+# httpx joins repeated fields, so only a License field that comes first yields a token.
+AUTHORIZATIONS = [
+    pytest.param(("License any-token",), True, id="License token"),
+    pytest.param(("license any-token",), True, id="lowercase scheme"),
+    pytest.param(("LICENSE\tany-token",), True, id="tab separator"),
+    pytest.param(("License ",), False, id="empty License"),
+    pytest.param(("License",), False, id="bare License"),
+    pytest.param(("license  ",), False, id="empty lowercase License"),
+    pytest.param(("Bearer something",), False, id="Bearer"),
+    pytest.param(("License any-token", "Bearer x"), True, id="repeated, License token first"),
+    pytest.param(("Bearer x", "License any-token"), False, id="repeated, License token last"),
+    pytest.param(("License", "Bearer x"), False, id="repeated, empty License first"),
+    pytest.param(("Bearer x", "license\tany-token"), False, id="repeated, lowercase License last"),
+    pytest.param(("Bearer x", "Basic eA=="), False, id="repeated, no License"),
+]
+
+
+@pytest.mark.parametrize("verification", VERIFICATIONS)
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(
-    "values",
-    [
-        pytest.param(("License", "Bearer x"), id="empty License field first"),
-        pytest.param(("Bearer x", "License"), id="empty License field last"),
-        pytest.param(("License any-token", "Bearer x"), id="License token first"),
-        pytest.param(("Bearer x", "License any-token"), id="License token last"),
-        pytest.param(("Bearer x", "license\tany-token"), id="lowercase License scheme"),
-    ],
-)
+@pytest.mark.parametrize(("values", "has_token"), AUTHORIZATIONS)
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_a_license_scheme_in_any_of_several_authorization_fields_is_not_exempt(
-    harness: Harness, path: str, values: tuple[str, ...], mode: EnforcementMode
+async def test_any_authorization_header_gets_the_bare_allow(
+    harness: Harness,
+    path: str,
+    method: str,
+    values: tuple[str, ...],
+    has_token: bool,
+    mode: EnforcementMode,
+    verification: ValidLicenseToken | InvalidLicenseToken,
 ):
-    # httpx joins repeated fields ("License, Bearer x"), hiding the scheme from the token
-    # parser; the client still presented it, so the request is handled as on any other path.
+    harness.verification = verification
     request = _request_with_authorization_fields(path, *values)
-    assert request.headers["authorization"] == ", ".join(values)
+    request.method = method
 
-    expected = await _handle_without_token(
-        harness, mode, _request_with_authorization_fields("/article", *values), _target("/article")
-    )
-    actual = await _handle_without_token(harness, mode, request, _target(path))
+    result = await harness.sdk(mode).handle_request(request, _target(path))
 
-    # Whatever the joined value amounts to, the public file gets what /article gets.
-    assert actual == expected
-    if mode is EnforcementMode.ENFORCE:
-        assert actual[0]["action"] is HandlerAction.BLOCK
-        assert actual[0].get("status") == 401
-
-
-@pytest.mark.parametrize("path", PUBLIC_PATHS)
-async def test_several_authorization_fields_without_a_license_scheme_are_still_exempt(harness: Harness, path: str):
-    request = _request_with_authorization_fields(path, "Bearer x", "Basic eA==")
-
-    result = await harness.sdk().handle_request(request, _target(path))
-
+    # No headers, no bot detection, and the token is neither verified nor billed.
     assert result == {"action": HandlerAction.ALLOW}
     assert harness.bot_detector_calls == 0
     assert harness.verify_calls == []
+
+    # A token is recorded as in disabled mode: present, but not validated.
+    assert len(harness.transport.events) == 1
+    event = harness.transport.events[0]
+    assert event.path == path
+    assert event.final_action == "allow"
+    assert event.enforcement_mode == mode.value
+    assert event.has_token is has_token
+    assert event.token_outcome == ("not_validated" if has_token else "absent")
+
+
+# --- Token present elsewhere: unchanged ---
+
+
+async def _handle_with_token(
+    harness: Harness, mode: EnforcementMode, path: str, authorization: str, context: HandleRequestContext | None
+):
+    """Run one request through a fresh SDK instance; return what compares across paths."""
+    harness.transport.events.clear()
+    harness.verify_calls.clear()
+    harness.bot_detector_calls = 0
+
+    result = await harness.sdk(mode).handle_request(_request(path, authorization=authorization), context)
+
+    assert len(harness.transport.events) == 1
+    event = harness.transport.events[0]
+    assert event.path == path
+    comparable_event = replace(event, path="", timestamp="", request_id="")
+    return result, comparable_event, len(harness.verify_calls), harness.bot_detector_calls
+
+
+@pytest.mark.parametrize("verification", VERIFICATIONS)
+@pytest.mark.parametrize("authorization", ["License any-token", "License "])
+@pytest.mark.parametrize("context", [None, HandleRequestContext(), HandleRequestContext(source_cdn="cloudflare")])
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_without_a_raw_path_a_token_is_handled_as_on_any_other_path(
+    harness: Harness,
+    path: str,
+    mode: EnforcementMode,
+    context: HandleRequestContext | None,
+    authorization: str,
+    verification: ValidLicenseToken | InvalidLicenseToken,
+):
+    harness.verification = verification
+
+    expected = await _handle_with_token(harness, mode, "/article", authorization, context)
+    actual = await _handle_with_token(harness, mode, path, authorization, context)
+
+    assert actual == expected
+    if authorization == "License any-token" and mode is not EnforcementMode.DISABLED:
+        assert actual[2] == 1, "verified, as before"
+        assert harness.verify_calls[0]["url"] == f"{ORIGIN}{path}"
+
+
+@pytest.mark.parametrize("verification", VERIFICATIONS)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("path", PUBLIC_PATHS)
+async def test_a_token_on_other_methods_is_handled_as_on_any_other_path(
+    harness: Harness, path: str, mode: EnforcementMode, verification: ValidLicenseToken | InvalidLicenseToken
+):
+    harness.verification = verification
+
+    async def handle(target: str):
+        harness.transport.events.clear()
+        harness.verify_calls.clear()
+        result = await harness.sdk(mode).handle_request(
+            _request(target, method="POST", authorization="License any-token"), _target(target)
+        )
+        return (
+            result,
+            replace(harness.transport.events[0], path="", timestamp="", request_id=""),
+            len(harness.verify_calls),
+        )
+
+    expected = await handle("/article")
+    actual = await handle(path)
+
+    assert actual == expected
+    assert actual[2] == (0 if mode is EnforcementMode.DISABLED else 1)
 
 
 # --- Raw path: the decision is made on the path the application really serves ---

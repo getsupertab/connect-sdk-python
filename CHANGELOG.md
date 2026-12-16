@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`robots.txt` and `license.xml` are readable without a token when `raw_path` is passed.**
+- **`robots.txt` and `license.xml` are always readable when `raw_path` is passed.**
   `handle_request()` now allows `GET` and `HEAD` requests for `/robots.txt` and
-  `/license.xml` that carry no license token, in every enforcement mode, provided the
+  `/license.xml`, with or without a license token, in every enforcement mode, provided the
   context's `raw_path` is exactly that path and the request URL's path is the same, so a
   site no longer has to skip `handle_request()` for those two files. Without `raw_path` they
   are enforced as before: the URL alone is assembled by the caller (often from the client's
@@ -30,10 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original site-root path as received and the application serves the corresponding public
   file after its own routing or rewrites; otherwise leave it unset. The result is a bare
   allow with no RSL headers, the bot detector is not called, and when analytics is enabled
-  the request is recorded with `final_action: "allow"` and `token_outcome: "absent"`. A request that carries a token, or
-  any `Authorization` field with the `License` scheme (even with an empty token), is handled
-  as on any other path. Only the exact, case-sensitive path at the site root matches (query
-  string ignored, nothing percent-decoded, no fragment). See the README for what ASGI and
+  the request is recorded with `final_action: "allow"`. A token sent with such a request is
+  not verified and not billed, and is recorded as `token_outcome: "not_validated"` (as in
+  disabled mode); without one it is `"absent"`. Only the exact, case-sensitive path at the
+  site root matches (query string ignored, nothing percent-decoded, no fragment). See the README for what ASGI and
   WSGI servers provide and when it differs from the path as received. The TypeScript and PHP SDKs exempt the same two files;
   the `raw_path` requirement is specific to this SDK, whose callers build the URL. (STC-1190)
 - **License-less mint on the Agreement path.** `obtain_license_token()` no longer raises when

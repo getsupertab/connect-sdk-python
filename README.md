@@ -99,7 +99,7 @@ which carries per-request signals supplied by an upstream CDN/proxy
 `tls_fingerprint`, and `cdn_signals`). These are recorded on the analytics event
 when present; for direct SDK use the context can be omitted. It also takes an
 optional `raw_path`, which `/robots.txt` and `/license.xml` need in order to be
-readable without a token; see
+always readable; see
 [`robots.txt` and `license.xml`](#robotstxt-and-licensexml) below.
 
 `cdn_signals` is a `CdnRequestSignals` object carrying the richer
@@ -111,8 +111,8 @@ itself. Everything left unset stays `null` on the event.
 
 ### `robots.txt` and `license.xml`
 
-`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` that carry no
-license token can be allowed in every enforcement mode, so crawlers can read
+`GET` and `HEAD` requests for `/robots.txt` and `/license.xml` can be allowed
+in every enforcement mode, with or without a license token, so crawlers can read
 both files before they hold a license. **This applies only when you pass the
 request's raw path as `HandleRequestContext(raw_path=...)`.** Without it, or with
 `raw_path=None`, these requests go through normal enforcement exactly like any
@@ -120,10 +120,10 @@ other path, as in earlier releases.
 
 When it applies, the result is a bare `{"action": HandlerAction.ALLOW}` with no
 RSL headers (also in observe mode), the bot detector is not called, and when
-analytics is enabled the decision is recorded with `final_action: "allow"` and
-`token_outcome: "absent"`. A request that carries a license token is handled
-exactly as on any other path, and so is one with any `Authorization` field that
-uses the `License` scheme, even with nothing after it.
+analytics is enabled the decision is recorded with `final_action: "allow"`. A
+license token sent with the request is not verified and not billed, whatever the
+`Authorization` header says; the event records `token_outcome: "not_validated"`
+when one is present (as in disabled mode) and `"absent"` otherwise.
 
 `raw_path` is required because the SDK cannot trust the `httpx.Request` URL on
 its own: you build that URL, usually from the client's `Host` header and often

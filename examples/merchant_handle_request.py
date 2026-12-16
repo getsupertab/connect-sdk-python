@@ -39,8 +39,8 @@ async def main() -> None:
         },
     )
 
-    # The request path as received (no query string, nothing decoded); see the README.
-    # Without it, /robots.txt and /license.xml are enforced like any other path.
+    # The request path as received (no query string, nothing decoded); see the README. With it,
+    # /robots.txt and /license.xml are allowed with or without a token; without it, enforced.
     context = HandleRequestContext(raw_path="/premium/article")
 
     async with client:

@@ -340,6 +340,18 @@ class SupertabConnect:
         url = str(request.url)
         user_agent = request.headers.get("user-agent", "unknown")
 
+        # robots.txt and license.xml are public: crawlers read them before they hold a license.
+        # Any token sent is ignored (not verified, not billed), recorded as in DISABLED mode.
+        if self._is_public_file_read(request, context):
+            self._emit_analytics(
+                request,
+                context,
+                has_token=has_token,
+                token_outcome="not_validated" if has_token else "absent",
+                final_action="allow",
+            )
+            return {"action": HandlerAction.ALLOW}
+
         # Token present → validate, regardless of bot detection — except in DISABLED
         # mode, which short-circuits to ALLOW without verification.
         if token:
@@ -382,24 +394,6 @@ class SupertabConnect:
                 context,
                 has_token=has_token,
                 token_outcome="valid",
-                final_action="allow",
-            )
-            return {"action": HandlerAction.ALLOW}
-
-        # No usable token from here on. robots.txt and license.xml are readable in every mode, as
-        # crawlers need them before they hold a license. Any License-scheme field (even empty)
-        # opts out; fields are checked one by one, as httpx joins repeated ones.
-        sent_license_scheme = any(
-            value.split(None, 1)[0].lower() == "license"
-            for value in request.headers.get_list("authorization")
-            if value.strip()
-        )
-        if not sent_license_scheme and self._is_public_file_read(request, context):
-            self._emit_analytics(
-                request,
-                context,
-                has_token=has_token,
-                token_outcome="absent",
                 final_action="allow",
             )
             return {"action": HandlerAction.ALLOW}
