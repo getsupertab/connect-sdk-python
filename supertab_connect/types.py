@@ -67,9 +67,11 @@ class SupertabConnectConfig:
 
 @dataclass(frozen=True)
 class HandleRequestContext:
-    """Optional CDN-supplied request context for `handle_request`.
+    """Optional request context for `handle_request`.
 
-    All fields are omitted (None) for direct SDK invocation that did not pass through a CDN.
+    The CDN-supplied fields are omitted (None) for direct SDK invocation that did not pass
+    through a CDN. `raw_path` comes from your own server, not a CDN: pass it to enable the
+    robots.txt / license.xml exemption.
     """
 
     source_cdn: Literal["cloudflare", "fastly", "cloudfront"] | None = None
