@@ -67,9 +67,11 @@ class SupertabConnectConfig:
 
 @dataclass(frozen=True)
 class HandleRequestContext:
-    """Optional CDN-supplied request context for `handle_request`.
+    """Optional request context for `handle_request`.
 
-    All fields are omitted (None) for direct SDK invocation that did not pass through a CDN.
+    The CDN-supplied fields are omitted (None) for direct SDK invocation that did not pass
+    through a CDN. `raw_path` comes from your own server, not a CDN: pass it to enable the
+    robots.txt / license.xml exemption.
     """
 
     source_cdn: Literal["cloudflare", "fastly", "cloudfront"] | None = None
@@ -80,6 +82,10 @@ class HandleRequestContext:
     tls_fingerprint: str | None = None
     # Capture-v2 CDN plumbing not derivable from the portable Request (e.g. Cloudflare request.cf).
     cdn_signals: "CdnRequestSignals | None" = None
+    # Request path as received (no query string, nothing decoded), e.g. ASGI scope["raw_path"].
+    # Required for the robots.txt / license.xml exemption. Keyword-only so positional use and
+    # subclasses keep working.
+    raw_path: str | bytes | None = field(default=None, kw_only=True)
 
 
 class AllowHandlerResult(TypedDict):

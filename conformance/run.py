@@ -25,7 +25,7 @@ from supertab_connect import (
 )
 from supertab_connect.customer.content_parser import _parse_content_elements
 from supertab_connect.customer.token import _find_serverless_usage_content, _select_token_endpoint
-from supertab_connect.types import InvalidLicenseToken
+from supertab_connect.types import HandleRequestContext, InvalidLicenseToken
 
 MOCK_ORIGIN = "http://localhost:9999"
 
@@ -54,6 +54,21 @@ async def _verify(inp: dict) -> dict:
     return {"valid": True, "reason": None}
 
 
+# Scheme and authority of an absolute URL, which end at the first "/", "?" or "#".
+_URL_ORIGIN = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^/?#]*")
+
+
+def _raw_path(url: str) -> str | None:
+    """The scenario URL's path as a server would receive it (nothing decoded), or None.
+
+    Plain string slicing, unlike httpx, so dot segments are kept and it cannot raise.
+    """
+    origin = _URL_ORIGIN.match(url)
+    if origin is None:
+        return None
+    return re.split(r"[?#]", url[origin.end() :], maxsplit=1)[0]
+
+
 async def _enforce(inp: dict) -> dict:
     inst = SupertabConnect(
         SupertabConnectConfig(
@@ -65,8 +80,10 @@ async def _enforce(inp: dict) -> dict:
         reset=True,
     )
     req = inp["request"]
-    request = httpx.Request("GET", req["url"], headers=req.get("headers", {}))
-    res = await inst.handle_request(request)
+    # The corpus omits the method on plain reads.
+    request = httpx.Request(req.get("method", "GET"), req["url"], headers=req.get("headers", {}))
+    context = HandleRequestContext(raw_path=_raw_path(req["url"]))
+    res = await inst.handle_request(request, context)
     return {
         "action": str(res["action"]),
         "status": res.get("status"),

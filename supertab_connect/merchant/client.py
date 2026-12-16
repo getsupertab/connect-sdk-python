@@ -51,6 +51,9 @@ _DEFAULT_BASE_URL = "https://api-connect.supertab.co"
 # host — or at localhost in dev — without moving token/JWKS/verify traffic.
 _DEFAULT_ANALYTICS_BASE_URL = "https://ingest-connect.supertab.co"
 _STATUS_PATH = "/.well-known/supertab/status"
+# Files a crawler has to read before it can know whether it needs a token at all, so reads of
+# them are never gated. Matched against the exact, case-sensitive path at the site root.
+_PUBLIC_FILE_PATHS = frozenset({"/robots.txt", "/license.xml"})
 
 
 class SupertabConnect:
@@ -301,6 +304,27 @@ class SupertabConnect:
         raw_path = request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace")
         return raw_path == _STATUS_PATH
 
+    @staticmethod
+    def _is_public_file_read(request: Request, context: HandleRequestContext | None) -> bool:
+        """Whether this is a ``GET``/``HEAD`` of robots.txt or license.xml, judged by ``raw_path``.
+
+        The caller-built URL alone can read as ``/robots.txt`` while another path is served, so
+        ``raw_path`` must be one of the two paths exactly and equal the URL's path.
+        """
+        if request.method not in ("GET", "HEAD"):
+            return False
+        raw_path = context.raw_path if context is not None else None
+        if isinstance(raw_path, bytes):
+            try:
+                raw_path = raw_path.decode("ascii")
+            except UnicodeDecodeError:
+                return False
+        if not isinstance(raw_path, str) or raw_path not in _PUBLIC_FILE_PATHS:
+            return False
+        if "#" in str(request.url):
+            return False
+        return request.url.raw_path.split(b"?", 1)[0].decode("utf-8", "replace") == raw_path
+
     async def handle_request(self, request: Request, context: HandleRequestContext | None = None) -> HandlerResult:
         # The self-report status probe short-circuits ahead of everything else: it is answered
         # directly (never forwarded to origin) and emits no analytics.
@@ -315,6 +339,18 @@ class SupertabConnect:
         has_token = token is not None
         url = str(request.url)
         user_agent = request.headers.get("user-agent", "unknown")
+
+        # robots.txt and license.xml are public: crawlers read them before they hold a license.
+        # Any token sent is ignored (not verified, not billed), recorded as in DISABLED mode.
+        if self._is_public_file_read(request, context):
+            self._emit_analytics(
+                request,
+                context,
+                has_token=has_token,
+                token_outcome="not_validated" if has_token else "absent",
+                final_action="allow",
+            )
+            return {"action": HandlerAction.ALLOW}
 
         # Token present → validate, regardless of bot detection — except in DISABLED
         # mode, which short-circuits to ALLOW without verification.
