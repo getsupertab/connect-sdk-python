@@ -708,3 +708,33 @@ async def test_a_context_pickled_before_raw_path_existed_is_handled_as_without_o
     # Without a raw path neither is exempt.
     assert [e.final_action for e in harness.transport.events] == ["block", "block"]
     assert harness.transport.events[1].source_cdn == "cloudflare"
+
+
+@dataclass(frozen=True)
+class _FalsyContext(HandleRequestContext):
+    """A caller's subclass that is falsy, such as one defining ``__len__`` or ``__bool__``."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+@dataclass(frozen=True)
+class _ContextThatCannotBeTruthTested(HandleRequestContext):
+    """A caller's subclass whose ``__bool__`` raises."""
+
+    def __bool__(self) -> bool:
+        raise TypeError("not truth-testable")
+
+
+async def test_a_falsy_context_still_supplies_its_raw_path(harness: Harness):
+    result = await harness.sdk().handle_request(_request("/robots.txt"), _FalsyContext(raw_path="/robots.txt"))
+
+    assert result == {"action": HandlerAction.ALLOW}
+    assert harness.bot_detector_calls == 0
+
+
+async def test_a_context_that_cannot_be_truth_tested_does_not_break_other_paths(harness: Harness):
+    expected = await harness.sdk().handle_request(_request("/article"), HandleRequestContext())
+    actual = await harness.sdk().handle_request(_request("/article"), _ContextThatCannotBeTruthTested())
+
+    assert actual == expected

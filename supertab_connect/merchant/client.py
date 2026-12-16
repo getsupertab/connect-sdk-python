@@ -313,7 +313,7 @@ class SupertabConnect:
         """
         if request.method not in ("GET", "HEAD"):
             return False
-        raw_path = context.raw_path if context else None
+        raw_path = context.raw_path if context is not None else None
         if isinstance(raw_path, bytes):
             try:
                 raw_path = raw_path.decode("ascii")
