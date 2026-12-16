@@ -195,7 +195,7 @@ config:
 ```json
 {
   "runtime": "cloudflare",
-  "component": { "kind": "python-sdk", "version": "1.0.0" },
+  "component": { "kind": "python-sdk", "version": "1.1.0" },
   "enforcement": "observe",
   "eventReporting": false
 }
