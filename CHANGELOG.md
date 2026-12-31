@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-12-31
+
+### Upgrading
+
+- **Sandbox and staging customers: set the API base URL.** Call `SupertabConnect.set_base_url()`,
+  or pass `supertab_base_url`, before `obtain_license_token()`. Tokens are now requested only
+  from the configured Connect API, which is production by default.
+
+### Changed
+
+- **`obtain_license_token()` requests tokens only from the configured Connect API.** A
+  `<content>` block whose `server` is on another origin is not selected; the request takes the
+  Agreement path instead.
+
 ## [1.1.0] — 2026-12-16
 
 ### Added
