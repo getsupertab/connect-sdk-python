@@ -74,6 +74,7 @@ def test_obtain_license_token_fetches_and_caches_token(
         raise AssertionError(f"Unexpected URL: {request.url!s}")
 
     _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
 
     token = asyncio.run(
         obtain_license_token(
@@ -114,14 +115,14 @@ def test_obtain_license_token_fetches_license_xml_once_per_origin(
     exp = int(time.time()) + 3600
     access_token = jwt.encode({"exp": exp}, "x" * 32, algorithm="HS256")
     origin = "http://cachetest.example"
-    token_endpoint = "http://token-server.com/token"
+    token_endpoint = "https://api-connect.supertab.co/merchant/token"
     calls = {"license_xml": 0, "token": 0}
     xml = f"""
     <rsl>
-      <content url="{origin}/articles/*" server="http://token-server.com">
+      <content url="{origin}/articles/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
-      <content url="{origin}/news/*" server="http://token-server.com">
+      <content url="{origin}/news/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -168,7 +169,7 @@ def test_obtain_license_token_reuses_token_for_same_matched_pattern(
     calls = {"license_xml": 0, "token": 0}
     xml = f"""
     <rsl>
-      <content url="{origin}/articles/*" server="http://token-server.com">
+      <content url="{origin}/articles/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -179,7 +180,7 @@ def test_obtain_license_token_reuses_token_for_same_matched_pattern(
             calls["license_xml"] += 1
             return httpx.Response(200, text=xml, request=request)
 
-        if str(request.url) == "http://token-server.com/token":
+        if str(request.url) == "https://api-connect.supertab.co/merchant/token":
             calls["token"] += 1
             return httpx.Response(200, json={"access_token": access_token}, request=request)
 
@@ -207,7 +208,7 @@ def test_obtain_license_token_reuses_token_for_same_matched_pattern(
     assert calls == {"license_xml": 1, "token": 1}
 
 
-def test_obtain_license_token_follows_redirects(
+def test_obtain_license_token_follows_license_xml_redirects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     exp = int(time.time()) + 3600
@@ -215,9 +216,8 @@ def test_obtain_license_token_follows_redirects(
     resource_url = "http://127.0.0.1:7676/article/foo"
     initial_license_xml_url = "http://127.0.0.1:7676/license.xml"
     redirected_license_xml_url = "http://127.0.0.1:7676/redirected-license.xml"
-    initial_token_endpoint = "http://127.0.0.1:8787/token"
-    redirected_token_endpoint = "http://127.0.0.1:8787/redirected-token"
-    calls = {"license_redirect": 0, "license_final": 0, "token_redirect": 0, "token_final": 0}
+    token_endpoint = "http://127.0.0.1:8787/token"
+    calls = {"license_redirect": 0, "license_final": 0, "token": 0}
 
     async def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -231,20 +231,14 @@ def test_obtain_license_token_follows_redirects(
         if url == redirected_license_xml_url:
             calls["license_final"] += 1
             return httpx.Response(200, text=SAMPLE_XML, request=request)
-        if url == initial_token_endpoint:
-            calls["token_redirect"] += 1
-            return httpx.Response(
-                307,
-                headers={"Location": redirected_token_endpoint},
-                request=request,
-            )
-        if url == redirected_token_endpoint:
-            calls["token_final"] += 1
+        if url == token_endpoint:
+            calls["token"] += 1
             return httpx.Response(200, json={"access_token": access_token}, request=request)
 
         raise AssertionError(f"Unexpected URL: {url}")
 
     _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
 
     token = asyncio.run(
         obtain_license_token(
@@ -255,12 +249,31 @@ def test_obtain_license_token_follows_redirects(
     )
 
     assert token == access_token
-    assert calls == {
-        "license_redirect": 1,
-        "license_final": 1,
-        "token_redirect": 1,
-        "token_final": 1,
-    }
+    assert calls == {"license_redirect": 1, "license_final": 1, "token": 1}
+
+
+def test_obtain_license_token_does_not_follow_token_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/license.xml"):
+            return httpx.Response(200, text=SAMPLE_XML, request=request)
+        if str(request.url) == "http://127.0.0.1:8787/token":
+            return httpx.Response(307, headers={"Location": "http://127.0.0.1:8787/other"}, request=request)
+
+        raise AssertionError(f"Unexpected URL: {request.url!s}")
+
+    _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
+
+    with pytest.raises(SupertabConnectError, match="307"):
+        asyncio.run(
+            obtain_license_token(
+                client_id="client",
+                client_secret="secret",
+                resource_url="http://127.0.0.1:7676/article/foo",
+            )
+        )
 
 
 def test_obtain_license_token_returns_none_for_matching_serverless_usage(
@@ -275,7 +288,7 @@ def test_obtain_license_token_returns_none_for_matching_serverless_usage(
           <permits type="usage">search</permits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
+      <content url="/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -287,7 +300,7 @@ def test_obtain_license_token_returns_none_for_matching_serverless_usage(
             calls["license_xml"] += 1
             return httpx.Response(200, text=xml, request=request)
 
-        if str(request.url) == "http://token-server.com/token":
+        if str(request.url) == "https://api-connect.supertab.co/merchant/token":
             calls["token"] += 1
             return httpx.Response(200, json={"access_token": "unused"}, request=request)
 
@@ -322,7 +335,7 @@ def test_obtain_license_token_requests_token_when_serverless_usage_does_not_matc
           <permits type="usage">search</permits>
         </license>
       </content>
-      <content url="/articles/*" server="http://token-server.com">
+      <content url="/articles/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -334,7 +347,7 @@ def test_obtain_license_token_requests_token_when_serverless_usage_does_not_matc
             calls["license_xml"] += 1
             return httpx.Response(200, text=xml, request=request)
 
-        if str(request.url) == "http://token-server.com/token":
+        if str(request.url) == "https://api-connect.supertab.co/merchant/token":
             calls["token"] += 1
             return httpx.Response(200, json={"access_token": access_token}, request=request)
 
@@ -370,7 +383,7 @@ def test_obtain_license_token_requests_token_when_usage_is_prohibited(
           <prohibits type="usage">ai-train</prohibits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
+      <content url="/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -382,7 +395,7 @@ def test_obtain_license_token_requests_token_when_usage_is_prohibited(
             calls["license_xml"] += 1
             return httpx.Response(200, text=xml, request=request)
 
-        if str(request.url) == "http://token-server.com/token":
+        if str(request.url) == "https://api-connect.supertab.co/merchant/token":
             calls["token"] += 1
             return httpx.Response(200, json={"access_token": access_token}, request=request)
 
@@ -415,7 +428,7 @@ def test_obtain_license_token_accepts_all_usage_grant(
           <permits type="usage">all</permits>
         </license>
       </content>
-      <content url="/*" server="http://token-server.com">
+      <content url="/*" server="https://api-connect.supertab.co/merchant">
         <license type="test"><link rel="self" /></license>
       </content>
     </rsl>
@@ -691,7 +704,14 @@ MULTI_PROVIDER_XML = """
     ("license_xml", "base_url", "expected_url"),
     [
         (MULTI_PROVIDER_XML, "http://api-connect.test", "http://api-connect.test/merchant/token"),
-        (MULTI_PROVIDER_XML, "http://other-api.test", "http://third-party.test/issuer/token"),
+        (MULTI_PROVIDER_XML, "http://other-api.test", "http://other-api.test/token"),
+        (MULTI_PROVIDER_XML, "https://api-connect.test", "https://api-connect.test/token"),
+        (MULTI_PROVIDER_XML, "http://api-connect.test:8080", "http://api-connect.test:8080/token"),
+        (
+            MULTI_PROVIDER_XML.replace("//api-connect.test/", "//api-connect.test@third-party.test/"),
+            "http://api-connect.test",
+            "http://api-connect.test/token",
+        ),
         (
             MULTI_PROVIDER_XML.replace("http://api-connect.test/merchant", "http://API-Connect.test:80/merchant"),
             "http://api-connect.test",
@@ -703,12 +723,20 @@ MULTI_PROVIDER_XML = """
             "http://api-connect.test/merchant/token",
         ),
     ],
-    ids=["supertab-block-wins", "falls-back-to-best-match", "explicit-default-port", "malformed-unrelated-server"],
+    ids=[
+        "supertab-block-wins",
+        "no-supertab-block",
+        "other-scheme",
+        "other-port",
+        "api-host-as-userinfo",
+        "explicit-default-port",
+        "malformed-unrelated-server",
+    ],
 )
-def test_obtain_license_token_prefers_supertab_hosted_blocks(
+def test_obtain_license_token_uses_only_supertab_hosted_blocks(
     monkeypatch: pytest.MonkeyPatch, license_xml: str, base_url: str, expected_url: str
 ) -> None:
-    """A Supertab-hosted match beats a more specific third-party one; without one, the best match wins."""
+    """Only a Supertab-hosted block picks the token server; without one, the Agreement lane is used."""
     access_token = jwt.encode({"exp": int(time.time()) + 3600}, "x" * 32, algorithm="HS256")
     seen: dict[str, str] = {}
 
@@ -747,6 +775,7 @@ def test_obtain_license_token_raises_on_token_endpoint_failure(
         raise AssertionError(f"Unexpected URL: {request.url!s}")
 
     _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
 
     with pytest.raises(SupertabConnectError, match="Failed to obtain license token: 500"):
         asyncio.run(
@@ -771,6 +800,7 @@ def test_obtain_license_token_raises_on_invalid_json_response(
         raise AssertionError(f"Unexpected URL: {request.url!s}")
 
     _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
 
     with pytest.raises(SupertabConnectError, match="Failed to parse license token response as JSON"):
         asyncio.run(
@@ -795,6 +825,7 @@ def test_obtain_license_token_raises_when_access_token_missing(
         raise AssertionError(f"Unexpected URL: {request.url!s}")
 
     _install_mock_transport(monkeypatch, handler)
+    monkeypatch.setattr(SupertabConnect, "_base_url", "http://127.0.0.1:8787")
 
     with pytest.raises(SupertabConnectError, match="License token response missing access_token"):
         asyncio.run(

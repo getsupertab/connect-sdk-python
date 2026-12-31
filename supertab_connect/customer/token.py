@@ -133,7 +133,7 @@ async def _retrieve_license_token(
     debug: bool = False,
 ) -> str:
     try:
-        response = await client.post(token_endpoint, data=body, headers=headers)
+        response = await client.post(token_endpoint, data=body, headers=headers, follow_redirects=False)
         response.raise_for_status()
         payload = _read_json_response(response, debug)
     except httpx.HTTPStatusError as error:
@@ -338,22 +338,13 @@ class _TokenEndpoint:
     license_xml: str | None = None
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
-def _host_and_port(url: str) -> tuple[str, int | None] | None:
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
-    except ValueError:
-        return None
-    return (parts.hostname, port) if parts.hostname else None
-
-
 def _is_supertab_server(server: str, supertab_base_url: str) -> bool:
-    # Default ports normalized like the TS SDK's URL.host; an unparseable server is never Supertab.
-    host = _host_and_port(server)
-    return host is not None and host == _host_and_port(supertab_base_url)
+    # Parsed by httpx, which also sends the request, so both agree on the origin.
+    try:
+        url, base = httpx.URL(server), httpx.URL(supertab_base_url)
+    except httpx.InvalidURL:
+        return False
+    return (url.scheme, url.host, url.port) == (base.scheme, base.host, base.port)
 
 
 def _select_token_endpoint(
@@ -364,20 +355,14 @@ def _select_token_endpoint(
 ) -> _TokenEndpoint:
     """Resolve where to mint, decoupled from whether the live license.xml still grants the resource.
 
-    A path-matching ``<content>`` block gives the RSL License lane: mint against that block's
-    URN-scoped server and send its ``<license>`` chunk. Matches on the Supertab API host win over
-    other providers, so credentials never go to a third party when a Supertab block also matches.
+    A path-matching ``<content>`` block on the configured Supertab API origin gives the RSL License
+    lane: mint against that block's URN-scoped server and send its ``<license>`` chunk.
     Anything else falls through to the Agreement lane, where the backend resolves the merchant
     system from the resource URL and the customer's single Active Agreement, so a diverged
     license.xml cannot veto the mint.
     """
-    token_content_blocks = [block for block in content_blocks if block.server]
-    supertab_blocks = [
-        b for b in token_content_blocks if b.server and _is_supertab_server(b.server, supertab_base_url)
-    ]
-    matched = _find_best_matching_content(supertab_blocks, resource_url, debug) or _find_best_matching_content(
-        token_content_blocks, resource_url, debug
-    )
+    supertab_blocks = [b for b in content_blocks if b.server and _is_supertab_server(b.server, supertab_base_url)]
+    matched = _find_best_matching_content(supertab_blocks, resource_url, debug)
     if matched is not None and matched.server is not None:
         debug_log(debug, f"Matched content block for resource URL: {resource_url}")
         return _TokenEndpoint(
@@ -387,10 +372,10 @@ def _select_token_endpoint(
             license_xml=matched.license_xml,
         )
 
-    patterns = ", ".join(block.url_pattern for block in token_content_blocks)
+    patterns = ", ".join(block.url_pattern for block in supertab_blocks)
     debug_log(
         debug,
-        f"No <content> element matches resource URL: {resource_url} (patterns: {patterns}). "
+        f"No Supertab-hosted <content> element matches resource URL: {resource_url} (patterns: {patterns}). "
         f"Minting license-less against {supertab_base_url}; the backend resolves the Agreement.",
     )
     # _fetch_license_xml already derived the origin, so resource_url is known to have one.
@@ -412,7 +397,7 @@ async def obtain_license_token(
     the requested resource and exchanges the client credentials for a license
     token on one of two lanes:
 
-    - RSL License path: a ``<content>`` block path-matches, so the ``<license>``
+    - RSL License path: a Supertab-hosted ``<content>`` block path-matches, so the ``<license>``
       chunk goes to that block's own URN-scoped ``{server}/token``.
     - Agreement path: nothing matches, so the chunk is omitted and the request
       goes license-less to ``{supertab_base_url}/token``, where the backend
@@ -420,7 +405,7 @@ async def obtain_license_token(
 
     If ``usage`` is provided and a matching serverless content block permits that
     usage, no token is needed and ``None`` is returned. ``supertab_base_url``
-    overrides the API host for this call only; it defaults to
+    is the only API tokens are requested from, for this call only; it defaults to
     ``SupertabConnect.get_base_url()``.
     """
     async with _create_async_client() as client:
